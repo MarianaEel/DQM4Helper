@@ -112,7 +112,7 @@ sealed partial class Journal : Form {
         if(playing){
             EventWaitHandle ev;
             if(EventWaitHandle.TryOpenExisting(@"Local\DQM4.Journal.Menu",out ev)){
-                using(ev){ev.Set();}Hide();
+                using(ev){ev.Set();}
             }else Problem("助手未就绪。请进入原野后按 F10。");
             return;
         }
@@ -226,7 +226,7 @@ sealed partial class Journal : Form {
         if(task=="Connect"){lastPid=GameId();}
         if(task=="Install")play.Text="正在检查…";
         if(task=="Run"){play.Enabled=canCancel=true;play.Text="取消启动";}
-        if(task=="Book"){status.Text="手记已打开。回到手记按 F10 关闭，即可启动游戏。";tray.Text="原野手记 · 离线图鉴";tray.Visible=true;Hide();}
+        if(task=="Book"){status.Text="手记已打开。回到手记按 F10 关闭，即可启动游戏。";tray.Text="原野手记 · 离线图鉴";tray.Visible=true;}
         string token=ticket;
         System.Threading.Tasks.Task.Run(delegate{
             string error=null,last="";
@@ -261,7 +261,7 @@ sealed partial class Journal : Form {
             playing=true;book.Enabled=stage=="playing";lastPid=GameId();canCancel=false;play.Enabled=true;play.Text="收起到托盘";tray.Visible=true;
             status.Text=stage=="playing"?"游戏已启动。进入原野后按 F10 打开菜单。":"助手已退出。请正常退出游戏。";
             tray.Text=stage=="playing"?"原野手记 · 游戏运行中":"原野手记 · 等待游戏退出";
-            if(stage=="playing")Hide();else Restore();
+            if(stage=="lost")Restore();
         }
     }
     void End(string last,string error){
