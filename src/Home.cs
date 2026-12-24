@@ -166,7 +166,7 @@ sealed partial class Journal {
             owner=window;id=key;index=Array.IndexOf(cards,id);
             section=(system || key=="manage" || key=="settings")?0:(index>=0 || key=="play" || key=="link")?1:2;
             FlatStyle=FlatStyle.Flat;FlatAppearance.BorderSize=0;
-            SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.SupportsTransparentBackColor,true);
+            SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.SupportsTransparentBackColor,true);
             TabStop=!system;
         }
         protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);hot=true;Invalidate();}
@@ -176,13 +176,26 @@ sealed partial class Journal {
         protected override void OnGotFocus(EventArgs e){base.OnGotFocus(e);Invalidate();}
         protected override void OnLostFocus(EventArgs e){base.OnLostFocus(e);Invalidate();}
         protected override void OnTextChanged(EventArgs e){base.OnTextChanged(e);AccessibleName=Text;Invalidate();}
+        protected override void OnSizeChanged(EventArgs e){
+            base.OnSizeChanged(e);
+            if(section==1 && index<0 && Width>4 && Height>4){
+                var old=Region;
+                using(var p=Round(1,1,Width-2,Height-2,9))Region=new Region(p);
+                if(old!=null)old.Dispose();
+            }
+        }
+        protected override void OnPaintBackground(PaintEventArgs e){
+            if(section==1 && index<0)base.OnPaintBackground(e);
+        }
         protected override void OnPaint(PaintEventArgs e){
             var g=e.Graphics;Prepare(g);
+            if(section==0 || index>=0)g.Clear(Ink);
+            else if(section==2)g.Clear(PanelInk);
             bool focus=Focused && ShowFocusCues,lit=Enabled && (hot || focus);
             int w=Width,h=Height;
             Color accent=index>=0?Color.FromArgb(unchecked((int)0xFF000000)|hues[index]):Gold;
             bool primary=id=="play" || id=="install";
-            using(var path=Round(1,1,w-3,h-3,index>=0?14:9)){
+            using(var path=Round(2,2,w-5,h-5,index>=0?14:8)){
                 if(index>=0){
                     using(var b=new SolidBrush(PanelInk))g.FillPath(b,path);
                     using(var glow=new LinearGradientBrush(ClientRectangle,Color.FromArgb(lit?118:68,accent),Color.FromArgb(0,accent),90f))g.FillPath(glow,path);

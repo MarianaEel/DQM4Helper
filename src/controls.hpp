@@ -8,6 +8,7 @@ using namespace dqm4::v1;
 struct Options {
     int mode=0, size=1, opacity=2, side=1;
     bool list=true, enabled=true, flatWorld=false;
+    float panelZoom=0.f; // 0 = auto (DPI), >0 = user-dragged scale (0.65..2.4)
     void load(const std::filesystem::path& file){
         Options candidate;
         std::ifstream in(file);
@@ -17,12 +18,14 @@ struct Options {
             bool value;
             if(in>>value)candidate.enabled=value;
             if(in>>value)candidate.flatWorld=value;
+            float pz=0.f;
+            if(in>>pz && pz>=0.65f && pz<=2.4f)candidate.panelZoom=pz;
             *this=candidate;
         }
     }
     bool save(const std::filesystem::path& file) const {
         std::ofstream out(file);
-        out<<mode<<" "<<size<<" "<<opacity<<" "<<side<<" "<<list<<" "<<enabled<<" "<<flatWorld<<"\n";
+        out<<mode<<" "<<size<<" "<<opacity<<" "<<side<<" "<<list<<" "<<enabled<<" "<<flatWorld<<" "<<panelZoom<<"\n";
         out.close();return bool(out);
     }
 };
@@ -196,25 +199,40 @@ struct Controls {
         }
         page=std::clamp(page,0,std::max(0,(int(ids.size())-1)/perPage));
     }
+    void applyWindowZoom(HWND owner,bool reposition){
+        HWND ref=owner && IsWindow(owner)?owner:(hwnd?hwnd:GetDesktopWindow());
+        RECT r{};GetWindowRect(ref,&r);
+        MONITORINFO mi{};mi.cbSize=sizeof(mi);
+        GetMonitorInfoW(MonitorFromWindow(ref,MONITOR_DEFAULTTONEAREST),&mi);
+        auto work=mi.rcWork;
+        float dpi=float(GetDpiForWindow(ref))/96.f;
+        float desired=opts.panelZoom>=0.65f?opts.panelZoom:dpi;
+        zoom=std::min({desired,float(work.bottom-work.top-30)/height,
+                       float(work.right-work.left-30)/width});
+        zoom=std::max(.65f,zoom);
+        int w=int(width*zoom),h=int(height*zoom);
+        if(search)MoveWindow(search,int(61*zoom),int(149*zoom),int(197*zoom),int(21*zoom),TRUE);
+        if(!hwnd)return;
+        if(reposition){
+            int x=std::clamp(int(r.right)-w-35,int(work.left),std::max(int(work.left),int(work.right)-w));
+            int y=std::clamp(int(r.top+r.bottom-h)/2,int(work.top),std::max(int(work.top),int(work.bottom)-h));
+            if(offline){x=work.left+(work.right-work.left-w)/2;y=work.top+(work.bottom-work.top-h)/2;}
+            SetWindowPos(hwnd,offline?HWND_TOP:HWND_TOPMOST,x,y,w,h,SWP_SHOWWINDOW);
+        }else{
+            RECT cur{};GetWindowRect(hwnd,&cur);
+            int cx=(cur.left+cur.right)/2,cy=(cur.top+cur.bottom)/2;
+            int x=std::clamp(cx-w/2,int(work.left),std::max(int(work.left),int(work.right)-w));
+            int y=std::clamp(cy-h/2,int(work.top),std::max(int(work.top),int(work.bottom)-h));
+            SetWindowPos(hwnd,nullptr,x,y,w,h,SWP_NOZORDER|SWP_NOACTIVATE);
+        }
+    }
     void show(HWND owner,std::shared_ptr<const Snapshot> snapshot){
         cursor=-1;
         selected=0;trail.clear();infoPage=0;previewId=0;locked=false;
         game=owner;frozen=std::move(snapshot);hover=-1;page=0;
         if(!offline && !frozen && tab==nearby)tab=dex;
         populate();
-        RECT r{};GetWindowRect(owner,&r);
-        MONITORINFO mi{};mi.cbSize=sizeof(mi);
-        GetMonitorInfoW(MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST),&mi);
-        auto work=mi.rcWork;
-        zoom=std::min({float(GetDpiForWindow(owner))/96.f,float(work.bottom-work.top-30)/height,
-                       float(work.right-work.left-30)/width});
-        zoom=std::max(.5f,zoom);
-        int w=int(width*zoom),h=int(height*zoom);
-        int x=std::clamp(int(r.right)-w-35,int(work.left),std::max(int(work.left),int(work.right)-w));
-        int y=std::clamp(int(r.top+r.bottom-h)/2,int(work.top),std::max(int(work.top),int(work.bottom)-h));
-        if(search)MoveWindow(search,int(61*zoom),int(149*zoom),int(197*zoom),int(21*zoom),TRUE);
-        if(offline){x=work.left+(work.right-work.left-w)/2;y=work.top+(work.bottom-work.top-h)/2;}
-        SetWindowPos(hwnd,offline?HWND_TOP:HWND_TOPMOST,x,y,w,h,SWP_SHOWWINDOW);
+        applyWindowZoom(owner,true);
         SetForegroundWindow(hwnd);SetTimer(hwnd,17,350,nullptr);
         InvalidateRect(hwnd,nullptr,FALSE);
         UpdateWindow(hwnd);
@@ -290,7 +308,8 @@ struct Controls {
             if(!pins.counts.contains(book.priority) && book.priority){book.priority=0;preferences();}
             saveError=!pins.save(directory/L"targets.txt");
         } else if(action>=mode && action<=reset){
-            if(action==reset)opts={};
+            bool resized=false;
+            if(action==reset){opts={};resized=true;}
             else if(action==flatWorldToggle)opts.flatWorld=!opts.flatWorld;
             else if(action==display)opts.enabled=!opts.enabled;
             else if(action==list)opts.list=!opts.list;
@@ -299,6 +318,7 @@ struct Controls {
             else if(action>=size)opts.size=action-size;
             else opts.mode=action-mode;
             publishFlat();
+            if(resized && opened())applyWindowZoom(game,false);
             saveError=!opts.save(directory/L"display.ini");
         }
         if(action==prev || action==next || action==filter || (action>=nearby && action<=settings)){previewId=0;locked=false;}
@@ -549,7 +569,7 @@ struct Controls {
             text(g,L"原野去球面（防眩晕）",25,474,240,14,white,true);
             button({335,467,103,36},opts.flatWorld?L"已开启":L"已关闭",flatWorldToggle,opts.flatWorld);
             button({26,516,114,34},L"恢复默认",reset);
-            text(g,L"更改自动保存，返回游戏后立即生效",154,522,290,14,soft);
+            text(g,L"可拖动窗口右下角缩放面板",154,522,290,14,soft);
         }else{
             text(g,offline?(tab==nearby?L"上次同步时持有的物种   ·   仅显示已确认数量":L"调整愿望数量   ·   进入原野后重新核对库存"):(tab==nearby?L"打开时的原野快照   ·   添加即多收集 1 只":L"调整目标数量，返回原野后自动同步库存"),25,147,420,14,soft);
             if(ids.empty()){
@@ -692,6 +712,8 @@ struct Controls {
             else text(g,L"头像  ·  仅本地",706,584,126,13,soft,true);
         }
         text(g,saveError?L"设置写入失败，请检查助手目录权限。":(tab==routes?L"数量齐仅指库存，配种前请核对等级、加值与血统":selected?L"固定后优先按此配方规划   ·   取消固定恢复自动选择":L"Tab 切栏   ·   方向键选择   ·   Enter 确认   ·   F10 返回"),25,584,670,13,saveError?gold:soft);
+        Pen grip{Color(0xff526885),1.3f};
+        for(int k=0;k<3;++k)g.DrawLine(&grip,width-6-k*4,height-3,width-3,height-6-k*4);
     }
     static LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
         auto* c=reinterpret_cast<Controls*>(GetWindowLongPtrW(h,GWLP_USERDATA));
@@ -732,6 +754,33 @@ struct Controls {
         case WM_CLOSE:c->dismiss();return 0;
         case WM_SYSKEYDOWN:if(c->offline && wp==VK_F10){c->dismiss();return 0;}break;
         case WM_MOUSEWHEEL:c->act(GET_WHEEL_DELTA_WPARAM(wp)>0?prev:next);return 0;
+        case WM_NCHITTEST:{
+            POINT pt{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+            ScreenToClient(h,&pt);
+            RECT rc{};GetClientRect(h,&rc);
+            int edge=std::max(16,int(18*c->zoom));
+            if(pt.x>=rc.right-edge && pt.y>=rc.bottom-edge)return HTBOTTOMRIGHT;
+            return HTCLIENT;
+        }
+        case WM_SIZING:{
+            auto* r=reinterpret_cast<RECT*>(lp);
+            MONITORINFO mi{};mi.cbSize=sizeof(mi);
+            GetMonitorInfoW(MonitorFromWindow(h,MONITOR_DEFAULTTONEAREST),&mi);
+            float maxZ=std::min({2.4f,float(mi.rcWork.bottom-mi.rcWork.top-20)/height,float(mi.rcWork.right-mi.rcWork.left-20)/width});
+            float z=std::max(float(r->right-r->left)/width,float(r->bottom-r->top)/height);
+            z=std::clamp(z,0.65f,std::max(0.65f,maxZ));
+            r->right=r->left+int(width*z);
+            r->bottom=r->top+int(height*z);
+            c->zoom=z;
+            if(c->search)MoveWindow(c->search,int(61*z),int(149*z),int(197*z),int(21*z),TRUE);
+            InvalidateRect(h,nullptr,FALSE);
+            return TRUE;
+        }
+        case WM_EXITSIZEMOVE:{
+            c->opts.panelZoom=c->zoom;
+            c->saveError=!c->opts.save(c->directory/L"display.ini");
+            return 0;
+        }
         case WM_MOUSELEAVE:
             c->trackingMouse=false;
             if(c->hover!=-1){c->hover=-1;InvalidateRect(h,nullptr,FALSE);}

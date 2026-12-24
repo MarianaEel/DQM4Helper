@@ -13,7 +13,7 @@ sealed partial class Journal : Form {
     static readonly Color Ink=Color.FromArgb(16,22,34), PanelInk=Color.FromArgb(29,39,56),
         Gold=Color.FromArgb(255,206,130),Soft=Color.FromArgb(184,188,206),Paper=Color.FromArgb(247,247,250);
     static string At(string path){return Path.Combine(Root,path);}
-    readonly Button play,book,check,clean,shortcut;
+    readonly Button play,book,check,clean,shortcut,cacheArt;
     readonly Label status,summary,module;
     readonly Button install,connect,watch;
     readonly EventWaitHandle playRequest=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\DQM4.Journal.Run");
@@ -164,6 +164,7 @@ sealed partial class Journal : Form {
         clean=ActionButton("卸载模块",440,189,180,45,"clean",delegate{
             if(MessageBox.Show(this,"确认卸载当前目录管理的插件？愿望、图鉴和牧场记录会保留。","卸载插件",MessageBoxButtons.OKCancel)==DialogResult.OK)Begin("Remove");
         });
+        cacheArt=ActionButton("缓存怪物头像",634,189,214,45,"cache",delegate{StartPortraitCache();});
         watch=ActionButton("托盘自动连接",52,333,215,44,"watch",delegate{Watch();});
         shortcut=ActionButton("创建桌面直启快捷方式",52,464,215,44,"shortcut",delegate{MakeShortcut();});
         SetPage(initial=="--preview-mod");
@@ -183,6 +184,7 @@ sealed partial class Journal : Form {
         FormClosed+=delegate{poll.Stop();tray.Visible=false;tray.Dispose();playRequest.Dispose();bookRequest.Dispose();};
         Shown+=delegate{
             if(initial=="--play" || initial=="--book"){quick=true;Begin(initial=="--play"?(GameId()!=0?"Connect":"Run"):"Book");}
+            else if(!initial.StartsWith("--preview")){MaybePromptPortraits();}
         };
     }
     void Restore(){Show();WindowState=FormWindowState.Normal;Activate();}
@@ -265,6 +267,7 @@ sealed partial class Journal : Form {
     void End(string last,string error){
         AcceptButton=maintenance?null:play;busy=false;playing=false;canCancel=false;tray.Visible=false;play.Text="启动游戏与助手";
         foreach(Control c in Controls)if(c is Button)c.Enabled=true;
+        if(cachingPortraits && cacheArt!=null)cacheArt.Enabled=false;
         RefreshHome();tray.Visible=watching;
         bool handoff=switching;switching=false;
         if(handoff && error==null && watching && GameId()!=0){lastPid=GameId();Begin("Connect");return;}

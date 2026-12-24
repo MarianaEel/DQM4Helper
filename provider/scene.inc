@@ -25,7 +25,7 @@ struct Scan {
     Layout layout;
     int access=0,state=0,owner=0;
     int mesh01=0,mesh02=0;
-    BoolColumn hiddenCol,eventOnlyCol,visibleCol;
+    BoolColumn hiddenCol,eventOnlyCol,visibleCol,hiddenInGameCol;
     std::unordered_map<Ptr,Type> classes;
     Diagnostics info{};
     Ptr previous=nullptr;
@@ -114,7 +114,10 @@ struct Scan {
                     if(!comp)comp=read<Ptr>(obj,mesh02);
                     if(comp){
                         auto scType=baseType(read<Ptr>(comp,0x10),name(L"SceneComponent"));
-                        if(scType)visibleCol=layout.boolField(scType,name(L"bVisible"));
+                        if(scType){
+                            visibleCol=layout.boolField(scType,name(L"bVisible"));
+                            hiddenInGameCol=layout.boolField(scType,name(L"bHiddenInGame"));
+                        }
                     }
                 }
                 break;
@@ -160,7 +163,8 @@ struct Scan {
                 if(eventOnlyCol.valid() && eventOnlyCol.readFrom(obj))continue;
                 Ptr before=read<Ptr>(obj,mesh01),after=read<Ptr>(obj,mesh02);
                 if(!before || !after)continue;
-                if(!visibleCol.readFrom(before) || visibleCol.readFrom(after))continue;
+                auto compVis=[&](Ptr c){return visibleCol.readFrom(c) && (!hiddenInGameCol.valid() || !hiddenInGameCol.readFrom(c));};
+                if(!compVis(before) || compVis(after))continue;
                 double x=0,y=0,z=0;
                 if(!SafeReadCompWorldPos(read<void*>(obj,0x1b8),&x,&y,&z))continue;
                 if(std::abs(x-cam.x)>12000 || std::abs(y-cam.y)>12000 || std::abs(z-cam.z)>1500)continue;

@@ -55,7 +55,7 @@ static void* resolveCol(void* inst){
 }
 static bool worldValid(void* inst){
     if(!inst || !g_WeakIsValid)return false;
-    __try { return g_WeakIsValid(static_cast<uint8_t*>(inst)+0x38); }
+    __try { return g_WeakIsValid(static_cast<uint8_t*>(inst)+0x34)!=0; }
     __except(EXCEPTION_EXECUTE_HANDLER){ return false; }
 }
 static bool instAlive(const TrackedInst& t){
@@ -135,6 +135,15 @@ static bool safeSet(void* inst,uint64_t fn,float v){
     __try { return g_OrigSetScalar(inst,fn,v); }
     __except(EXCEPTION_EXECUTE_HANDLER){ return false; }
 }
+static void safeUpdateRender(void* inst){
+    if(!g_OrigUpdateRenderState)return;
+    __try { g_OrigUpdateRenderState(inst,0); } __except(EXCEPTION_EXECUTE_HANDLER){}
+}
+static bool safeGet(void* inst,uint64_t fn,float* out){
+    if(!g_OrigGetScalar)return false;
+    __try { return g_OrigGetScalar(inst,fn,out); }
+    __except(EXCEPTION_EXECUTE_HANDLER){ return false; }
+}
 static void applyTo(void* inst,bool flat){
     if(!inst || !worldValid(inst))return;
     void* col=resolveCol(inst);
@@ -147,13 +156,24 @@ static void applyTo(void* inst,bool flat){
         auto& van=g_vanilla[inst];
         for(auto& [fn,def]:info->params){
             auto vit=van.find(fn);
-            float orig=(vit!=van.end())?vit->second:(van[fn]=def);
+            float orig=def;
+            if(vit!=van.end()){
+                orig=vit->second;
+            }else{
+                float live=def;
+                g_inOverride=true;
+                bool got=safeGet(inst,fn,&live);
+                g_inOverride=false;
+                orig=got?live:def;
+                van[fn]=orig;
+            }
             work.push_back({fn,flat?0.f:orig});
         }
     }
     if(work.empty())return;
     g_inOverride=true;
     for(auto& [fn,val]:work)safeSet(inst,fn,val);
+    safeUpdateRender(inst);
     g_inOverride=false;
 }
 static void pollFlag(){
