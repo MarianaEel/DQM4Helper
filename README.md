@@ -20,7 +20,7 @@
 
 ## 怎么用
 
-1. 去 [Releases](https://github.com/MarianaEel/DQM4Helper/releases) 下载 `DQM4Helper-xxx-win-x64.zip`（别下 Source code），完整解压到一个普通文件夹。
+1. 去 [Releases](https://github.com/MarianaEel/DQM4Helper/releases) 下载 `DQM4Helper-xxx-win-x64.zip`，完整解压到一个普通文件夹。
 2. 双击 **原野手记.exe**。
    - **只查图鉴/配种**：直接点下面几个入口就行，不用开游戏也不用装 Mod。
    - **游戏内原野高亮**：先保存并退出游戏，点「临时启动」试用；习惯了可以在「插件管理」装常驻 Mod，以后直接从 Steam 启动游戏再点「连接游戏」或开托盘自动连接。
