@@ -10,9 +10,53 @@ using System.Windows.Media.Imaging;
 
 sealed partial class Journal {
     const string WikiBase = "https://assets.gamewith.ai/dragon-quest-monsters-the-withered-world/";
+    static readonly string[] WikiIndexPages = new[]{
+        "https://gamewith.ai/dragon-quest-monsters-the-withered-world/zh-hans/monsters",
+        "https://gamewith.ai/dragon-quest-monsters-the-withered-world/en/monsters"
+    };
+    static readonly Regex IconUrlPattern = new Regex(
+        @"https://assets\.gamewith\.ai/dragon-quest-monsters-the-withered-world/([0-9]{13}-[0-9]+)/icons/monsters/([0-9]+)\.webp",
+        RegexOptions.Compiled);
     const int MaxIconBytes = 512 * 1024;
     static readonly Regex RevPattern = new Regex(@"^[0-9]{13}-[0-9]+$", RegexOptions.Compiled);
     volatile bool cachingPortraits;
+
+    static List<KeyValuePair<int,string>> RefreshWikiIndex(List<KeyValuePair<int,string>> fallback){
+        var known = new HashSet<int>();
+        foreach(var kv in fallback) known.Add(kv.Key);
+        var fresh = new Dictionary<int,string>();
+        foreach(string pageUrl in WikiIndexPages){
+            try{
+                var req = (HttpWebRequest)WebRequest.Create(pageUrl);
+                req.Timeout = 15000;
+                req.ReadWriteTimeout = 15000;
+                req.UserAgent = "Mozilla/5.0";
+                using(var resp = (HttpWebResponse)req.GetResponse())
+                using(var reader = new StreamReader(resp.GetResponseStream(), System.Text.Encoding.UTF8)){
+                    string html = reader.ReadToEnd();
+                    foreach(Match m in IconUrlPattern.Matches(html)){
+                        int id;
+                        if(Int32.TryParse(m.Groups[2].Value, out id) && (known.Count == 0 || known.Contains(id)))
+                            fresh[id] = m.Groups[1].Value;
+                    }
+                }
+                if(fresh.Count >= 550) break;
+            }catch{}
+        }
+        if(fresh.Count < 550) return fallback;
+        foreach(var kv in fallback) if(!fresh.ContainsKey(kv.Key)) fresh[kv.Key] = kv.Value;
+        var merged = new List<KeyValuePair<int,string>>(fresh);
+        merged.Sort((a, b) => a.Key.CompareTo(b.Key));
+        try{
+            string target = At(@"data\wiki.tsv");
+            string tmp = target + ".tmp";
+            using(var w = new StreamWriter(tmp, false, System.Text.Encoding.ASCII))
+                foreach(var kv in merged) w.WriteLine(kv.Key + "\t" + kv.Value);
+            if(File.Exists(target)) File.Delete(target);
+            File.Move(tmp, target);
+        }catch{}
+        return merged;
+    }
 
     static List<KeyValuePair<int,string>> ReadWikiIndex(){
         var list = new List<KeyValuePair<int,string>>();
@@ -130,9 +174,10 @@ sealed partial class Journal {
         cachingPortraits = true;
         if(cacheArt != null){ cacheArt.Enabled = false; cacheArt.Text = "正在缓存头像…"; }
         status.ForeColor = Soft;
-        status.Text = "正在后台缓存怪物头像到本机…";
+        status.Text = "正在获取最新头像索引…";
         ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
         Task.Run(delegate{
+            entries = RefreshWikiIndex(entries);
             int total = entries.Count, done = 0, ok = 0, added = 0;
             using(var gate = new SemaphoreSlim(4)){
                 var tasks = new List<Task>(total);

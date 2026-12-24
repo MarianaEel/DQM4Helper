@@ -147,7 +147,14 @@ int main(){
         std::filesystem::remove(root/L"medals.ini");
         c.act(Controls::dex);c.query=L"电击秘诀";c.populate();
         assert(std::find(c.ids.begin(),c.ids.end(),10003u)!=c.ids.end());
-        c.query.clear();c.populate();c.previewId=10003;
+        c.query.clear();c.populate();
+        c.act(Controls::filter);assert(c.filterOpen);
+        c.act(Controls::setRank+8);assert(!c.ids.empty());
+        c.act(Controls::setFamily+2);
+        c.act(Controls::setSort+3);
+        render(L"build/dex-filter.png");
+        c.act(Controls::clearDexFilter);c.act(Controls::filter);assert(!c.filterOpen && c.ids.size()==580);
+        c.previewId=10003;
         c.selectRow(2);assert(c.locked && c.previewId==10003);
         c.selectRow(2);assert(!c.locked);
         render(L"build/dex.png");

@@ -34,7 +34,8 @@ struct Options {
 struct Controls {
     static constexpr int width=856,height=616,perPage=5;
     enum {close=1,nearby,dex,goals,routes,medals,settings,prev,next,mode=10,size=20,alpha=30,side=40,list=50,display,flatWorldToggle,
-          reset=60,filter,detail,prefer,prioritize,chooseRecipe,inspectRecipe,spotFilter,trackSpot,alert,inc=70,dec,remove,wikiToggle,bulkCache,attributes,habitats,uses,moreInfo,jump,findPlace,onlyPots,cycleContainers,togglePlants,focusMedals};
+          reset=60,filter,detail,prefer,prioritize,chooseRecipe,inspectRecipe,spotFilter,trackSpot,alert,inc=70,dec,remove,wikiToggle,bulkCache,attributes,habitats,uses,moreInfo,jump,findPlace,onlyPots,cycleContainers,togglePlants,focusMedals,
+          setStatus=100,setRank=110,setFamily=130,setSort=150,clearDexFilter=160};
     struct Hit {Box rect;int action;Species id;};
     std::vector<Hit> hits;
     std::filesystem::path directory;
@@ -142,7 +143,9 @@ struct Controls {
         int saved=1;containerMode=(in>>saved && saved>=0 && saved<=2)?saved:1;
         int plants=1;showPlants=(in>>plants)?(plants!=0):true;
     }
-    int view=0;
+    int view=0,rankFilter=0,familyFilter=0,sortMode=0;
+    bool filterOpen=false;
+    int activeDexFilters() const { return (view!=0)+(rankFilter!=0)+(familyFilter!=0)+(sortMode!=0); }
     Species selected=0;
     std::wstring query,spotQuery;
     int searchTab=0;
@@ -179,16 +182,30 @@ struct Controls {
             if(!searchable)SetFocus(hwnd);
         }
         if(tab==dex){
+            static const char* rankKeys[]={"","G","F","E","D","C","B","A","S","X"};
+            static const char* famKeys[]={"","slime","dragon","nature","beast","material","demon","undead","mystery"};
             if(selected){
                 ids.resize(book.entries.at(selected).recipes.size(),selected);
-            }else for(auto& [id,e]:book.entries){
-                auto st=snap.lookup(id);
-                if(view==1 && st.record!=Record::unseen && st.record!=Record::seen)continue;
-                if(view==2 && st.owned.value_or(0)<=0)continue;
-                if(view==3 && !book.plan.missing.contains(id))continue;
-                if(view==4 && st.owned)continue;
-                if(!query.empty() && !fits(id,e))continue;
-                ids.push_back(id);
+            }else{
+                for(auto& [id,e]:book.entries){
+                    auto st=snap.lookup(id);
+                    if(view==1 && st.record!=Record::unseen && st.record!=Record::seen)continue;
+                    if(view==2 && st.owned.value_or(0)<=0)continue;
+                    if(view==3 && !book.plan.missing.contains(id))continue;
+                    if(view==4 && st.owned)continue;
+                    if(rankFilter>0 && rankFilter<10 && e.rank!=rankKeys[rankFilter])continue;
+                    if(familyFilter>0 && familyFilter<9 && e.family!=famKeys[familyFilter])continue;
+                    if(!query.empty() && !fits(id,e))continue;
+                    ids.push_back(id);
+                }
+                if(sortMode>0 && sortMode<=6){
+                    int statIdx=sortMode-1;
+                    std::stable_sort(ids.begin(),ids.end(),[&](Species a,Species b){
+                        int va=art.profiles.contains(a)?art.profiles.at(a).cap[statIdx]:0;
+                        int vb=art.profiles.contains(b)?art.profiles.at(b).cap[statIdx]:0;
+                        return va!=vb?va>vb:a<b;
+                    });
+                }
             }
         }else if(tab==routes)ids.resize(book.lines.size());
 
@@ -278,7 +295,13 @@ struct Controls {
             return;
         }
         if(action==close){dismiss();return;}
-        if(action>=nearby && action<=settings){tab=action;page=0;cursor=-1;selected=0;trail.clear();infoPage=0;infoMode=attributes;}
+        if(action>=nearby && action<=settings){tab=action;page=0;cursor=-1;selected=0;filterOpen=false;trail.clear();infoPage=0;infoMode=attributes;}
+        if(action==filter){filterOpen=!filterOpen;cursor=-1;}
+        if(action>=setStatus && action<setStatus+5){view=action-setStatus;page=0;}
+        if(action>=setRank && action<setRank+10){int r=action-setRank;rankFilter=(rankFilter==r && r!=0)?0:r;page=0;}
+        if(action>=setFamily && action<setFamily+9){int f=action-setFamily;familyFilter=(familyFilter==f && f!=0)?0:f;page=0;}
+        if(action>=setSort && action<setSort+7){sortMode=action-setSort;page=0;}
+        if(action==clearDexFilter){view=rankFilter=familyFilter=sortMode=0;page=0;}
         if(action==onlyPots){potsOnly=!potsOnly;page=0;cursor=-1;}
         if(action==spotFilter){spotView=(spotView+1)%3;page=0;}
         if(action==trackSpot || action==alert || action==cycleContainers || action==togglePlants || action==focusMedals){
@@ -289,8 +312,8 @@ struct Controls {
             else if(id && id<=std::size(spots))tracked=tracked==id?0:id;
             std::ofstream out(directory/L"medals.ini");out<<tracked<<" "<<notifyMedals<<" "<<containerMode<<" "<<showPlants;out.close();saveError=!out;
         }
-        if(action==filter){view=(view+1)%5;page=0;}
         if(action==detail || action==inspectRecipe){
+            filterOpen=false;
             if(id){
                 returnTab=tab;returnPage=page;tab=dex;selected=id;page=0;trail.clear();
                 if(book.entries.at(id).recipes.empty())infoMode=habitats;
@@ -444,7 +467,7 @@ struct Controls {
         button({302,84,75,42},L"小徽章",medals,tab==medals);
         button({379,84,59,42},L"设置",settings,tab==settings);
         int active=cursor>=7?cursor:hover;
-        if(tab!=settings)for(int i=0;i<4 && page*perPage+i+1<int(ids.size());++i)
+        if(tab!=settings && !(tab==dex && !selected && filterOpen))for(int i=0;i<4 && page*perPage+i+1<int(ids.size());++i)
             rule(g,28,249+i*66,406,0xff243348);
         if(tab==medals){
             const wchar_t* types[]={L"全部线索",L"固定和任务",L"随机容器"};
@@ -495,8 +518,35 @@ struct Controls {
                 button({324,138,114,34},pins.counts.contains(selected)?L"★ 目标 +1":L"＋ 加入愿望",inc,pins.counts.contains(selected),selected);
             }else{
                 if(!search)text(g,L"名字、地点、特性  空格组合",60,146,207,14,soft);
-                button({282,139,156,38},std::wstring(filters[view])+L"   "+std::to_wstring(ids.size())+L"   ›",filter);
+                int nf=activeDexFilters();
+                std::wstring fl=filterOpen?L"收起筛选  ▴":(nf?L"筛选("+std::to_wstring(nf)+L") · "+std::to_wstring(ids.size())+L" ▾":L"筛选 · "+std::to_wstring(ids.size())+L" ▾");
+                button({282,139,156,38},fl,filter,filterOpen || nf>0);
             }
+            if(tab==dex && !selected && filterOpen){
+                pill(g,{24,186,416,374},panelBlue,edgeBlue);
+                text(g,L"收集状态",38,197,90,13,soft,true);
+                for(int k=0;k<5;++k)button({38+k*78,219,73,28},filters[k],setStatus+k,view==k);
+                text(g,L"阶级",38,258,90,13,soft,true);
+                static const wchar_t* rankLabels[]={L"全部",L"G",L"F",L"E",L"D",L"C",L"B",L"A",L"S",L"X"};
+                for(int k=0;k<10;++k){
+                    int row=k/5,col=k%5;
+                    button({38+col*78,280+row*33,73,28},rankLabels[k],setRank+k,rankFilter==k);
+                }
+                text(g,L"系别",38,354,90,13,soft,true);
+                static const wchar_t* famLabels[]={L"全部",L"史莱姆",L"龙",L"自然",L"魔兽",L"物质",L"恶魔",L"不死",L"？？？"};
+                for(int k=0;k<9;++k){
+                    int row=k/5,col=k%5;
+                    button({38+col*78,376+row*33,73,28},famLabels[k],setFamily+k,familyFilter==k);
+                }
+                text(g,L"排序",38,450,90,13,soft,true);
+                static const wchar_t* sortLabels[]={L"图鉴号",L"HP",L"MP",L"攻击",L"防御",L"速度",L"智慧"};
+                for(int k=0;k<7;++k){
+                    int x=k==0?38:116+(k-1)*52,w=k==0?73:48;
+                    button({x,472,w,28},sortLabels[k],setSort+k,sortMode==k);
+                }
+                button({38,516,118,32},L"清空筛选",clearDexFilter);
+                button({268,516,158,32},L"查看结果  ("+std::to_wstring(ids.size())+L")",filter,true);
+            }else{
             Species rowFocus=0;
             if(tab==dex && !selected && page*perPage<int(ids.size())){
                 int end=std::min(int(ids.size()),page*perPage+perPage);
@@ -562,6 +612,7 @@ struct Controls {
                     button({274,y+4,74,34},e.recipes.empty()?L"来源":L"配方 "+std::to_wstring(e.recipes.size()),detail,false,id);
                     button({354,y+4,84,34},pins.counts.contains(id)?L"★  +1":L"＋ 愿望",inc,true,id);
                 }
+            }
             }
         }else if(tab==settings){
             auto segment=[&](int y,const wchar_t* title,int base,int active,std::vector<std::wstring> labels){
@@ -714,7 +765,7 @@ struct Controls {
                 }
             }
         }
-        if(ids.size()>perPage){
+        if(ids.size()>perPage && !(tab==dex && !selected && filterOpen)){
                 if(page>0)button({24,525,92,30},L"上一页",prev);
                 text(g,std::to_wstring(page+1)+L" / "+std::to_wstring((ids.size()+perPage-1)/perPage),207,530,95,14,soft);
                 if((page+1)*perPage<int(ids.size()))button({345,525,92,30},L"下一页",next);
@@ -832,11 +883,11 @@ struct Controls {
                 c->setCurveFromX(x);
                 return 0;
             }
-            if(msg==WM_LBUTTONDOWN && c->tab==dex && !c->selected && x>=24 && x<271 && y>=187 && y<517){
+            if(msg==WM_LBUTTONDOWN && c->tab==dex && !c->selected && !c->filterOpen && x>=24 && x<271 && y>=187 && y<517){
                 c->selectRow(c->page*perPage+(y-187)/66);
                 InvalidateRect(h,nullptr,FALSE);return 0;
             }
-            if(msg==WM_MOUSEMOVE && !c->locked && (c->tab==dex || c->tab==nearby || c->tab==goals) && !c->selected && x>=24 && x<440 && y>=187 && y<517){
+            if(msg==WM_MOUSEMOVE && !c->locked && (c->tab==dex || c->tab==nearby || c->tab==goals) && !c->selected && !(c->tab==dex && c->filterOpen) && x>=24 && x<440 && y>=187 && y<517){
                 int index=c->page*perPage+(y-187)/66;
                 if(index<int(c->ids.size()) && c->previewId!=c->ids[index]){
                     c->cursor=-1;c->previewId=c->ids[index];InvalidateRect(h,nullptr,FALSE);
