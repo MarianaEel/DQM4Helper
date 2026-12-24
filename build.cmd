@@ -6,6 +6,7 @@ for /f "usebackq tokens=*" %%i in (`"%VSWHERE%" -latest -products * -requires Mi
 if not defined VSROOT exit /b 1
 call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
 if not exist build mkdir build
+if "%DQM4_PUBLIC_BUILD%"=="1" set "CL=%CL% /DDQM4_PUBLIC_BUILD"
 cl /nologo /utf-8 /std:c++20 /EHsc /W4 /WX /MT /O2 /DUNICODE /D_UNICODE tests\controls.cpp /Fobuild\controls.obj /Febuild\Controls-Tests.exe gdiplus.lib gdi32.lib user32.lib || exit /b 1
 build\Controls-Tests.exe || exit /b 1
 cl /nologo /utf-8 /std:c++20 /EHsc /W4 /WX /MT /O2 examples\feed.cpp /Fobuild\feed.obj /Febuild\DQM4-Feed.exe || exit /b 1

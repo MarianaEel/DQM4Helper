@@ -7,7 +7,7 @@ DQM4 非官方中文助手。先选一只想配出的怪物，加入愿望清单
 ## 第一次使用
 
 1. 在 [Releases](https://github.com/MarianaEel/DQM4Helper/releases) 下载文件名以 `-win-x64.zip` 结尾的附件。GitHub 自动生成的 Source code 是源码，不包含可执行程序。
-2. 完整解压到可写目录，保留 `build`、`data`、`provider` 和 `src`。双击 **原野手记.exe**。
+2. 完整解压到可写目录，保留 `build`、`data` 和 `provider`。双击 **原野手记.exe**。
 3. 点「图鉴」，搜索「杀戮机器」，点「＋ 愿望」，打开「路线」查看材料。按 F10 关闭手记。
 4. 需要游戏内提示时，先保存并完全退出游戏，再选「临时启动」。进入原野后按 **F10** 打开菜单，再按一次回到游戏。
 
@@ -16,7 +16,7 @@ DQM4 非官方中文助手。先选一只想配出的怪物，加入愿望清单
 | 查怪物 | 图鉴收录 580 种怪物，支持中文名、编号、特性、地点和昼夜组合搜索 |
 | 规划配种 | 愿望清单可设数量和优先目标，路线支持固定配方、四祖配种和亲本缺口 |
 | 找材料 | 原野金色表示材料缺口或徽章机会，淡紫色表示未收集，薄荷绿表示愿望数量已满足 |
-| 找小徽章 | 「小徽章」有 36 条线索。容器金星代表识别到徽章，蓝色问号代表奖励未知 |
+| 找小徽章与生命树 | 「小徽章」有 36 条线索。原野自动高亮未浇水的生命树之根与生命树之花（浇水后自动消失），容器金星代表识别到徽章，蓝色问号代表奖励未知 |
 | 以后从 Steam 启动 | 在「插件管理」安装常驻 Mod，随后使用「连接游戏」或托盘自动连接 |
 
 ## 兼容性和数据
@@ -24,7 +24,7 @@ DQM4 非官方中文助手。先选一只想配出的怪物，加入愿望清单
 - **Windows x64，Steam 单机，游戏 1.0.1.0 / 构建 26482399。** 建议使用简体中文和无边框窗口。助手会查找本机 Steam 游戏库，也可用环境变量 `DQM4_STEAMAPPS` 指定包含 `appmanifest_3681610.acf` 的 steamapps 目录。
 - **v0.16.0 为预发布版。** 容器识别、拾取后隐藏、楼层区分尚待实机核对。已加载的物件可能受视角、遮挡和相邻楼层影响。[查看实测步骤](小徽章调研.md)。
 - 游戏内模式在 Win64 目录放置 `winhttp.dll`，使用游戏进程内的相机回调。存在冲突或崩溃风险。只用于单机，不写存档，不自动配种。遇到其他同名文件会拒绝覆盖。**更新、移动目录或换版本前，先在旧目录卸载常驻模块。**
-- 愿望、路线、偏好和最近的牧场快照保存在本机 `build`，不同存档共用。库存未核实时显示未知。头像默认按需从 GameWith 加载，需要 Python 3 和支持 WebP 的 Pillow。可在设置切到「仅本地」，或首次启动前在 `build/wiki.ini` 写入 `0`。
+- 愿望、路线、偏好和最近的牧场快照保存在本机 `build`，不同存档共用。库存未核实时显示未知。启动器与原野菜单会自动读取本机 Steam 库缓存中的游戏横幅和 Logo，未找到或图片损坏时回退到内置原创手绘横幅（`data/meadow.png`）与矢量图标。公开构建仅使用本地头像（可在 `data/portraits` 放入自己有权使用的 `<资料ID>.png`），不联网请求第三方 Wiki；从源码本地构建时默认也为「仅本地」，可在设置中手动开启按需从 GameWith 加载，或运行 `缓存全部头像.cmd` / 点击设置页「预缓存头像」提前缓存到本地 `build/wiki-icons`（需 Python 3 和支持 WebP 的 Pillow）。
 - Windows 附件未签名。可在下载目录用 PowerShell 执行 `Get-FileHash .\DQM4Helper-v0.16.0-win-x64.zip -Algorithm SHA256`，与同名 `.sha256` 文件比对。
 
 ## 构建与发布
@@ -42,8 +42,10 @@ cd DQM4Helper
 ```powershell
 git clone https://github.com/Unnamed-User-01/DQM4-FlatWorld-Overlay.git build/flat-reference
 git -C build/flat-reference checkout --detach cfd4ae00b140b4892d5d4039313e441e24868509
+$env:DQM4_PUBLIC_BUILD='1'
 .\provider\build.cmd
 .\build.cmd
+.\tests\Artwork.ps1
 python tools/package.py v0.16.0
 ```
 
@@ -57,4 +59,4 @@ python tools/package.py v0.16.0
 
 - Flat World 衍生部分遵循 [MIT](third_party/flat/LICENSE)。
 - Tashi 社区资料和小徽章查询适配部分保留 [PolyForm Noncommercial 1.0.0](data/LICENSE.txt)。请先阅读[来源、适用范围与署名](data/SOURCES.md)，完整包按非商业用途提供。
-- 本项目与游戏厂商无隶属关系。游戏、商标和图片的权利归原权利人。仓库及公开附件不包含 Steam 横幅、游戏 Logo 或 Wiki 头像。
+- 本项目与游戏厂商无隶属关系。游戏、商标和图片的权利归原权利人。仓库及公开附件不包含 Steam 横幅、游戏 Logo 或 Wiki 头像，内置的 `data/meadow.png` 为原创手绘备用图。

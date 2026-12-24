@@ -1,5 +1,4 @@
 ﻿using System;
-using System.IO;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
@@ -9,16 +8,6 @@ sealed partial class Journal {
     bool maintenance;
     Button manage;
     readonly Dictionary<string,Bitmap> art=new Dictionary<string,Bitmap>();
-    void LoadArt(){
-        foreach(string file in new[]{"library_hero.jpg","logo.png","3.png","29.png","7.png","10.png"}){
-            try{
-                using(var bytes=typeof(Journal).Assembly.GetManifestResourceStream("home."+file)){
-                    if(bytes!=null)using(var img=Image.FromStream(bytes))art[file]=new Bitmap(img);
-                }
-            }catch(IOException){}catch(ArgumentException){}catch(OutOfMemoryException){}
-        }
-        Disposed+=delegate{foreach(var img in art.Values)img.Dispose();};
-    }
     void SetPage(bool mods){
         maintenance=mods;
         foreach(Control c in Controls){
@@ -27,13 +16,11 @@ sealed partial class Journal {
         }
         manage.Text=mods?"返回首页":"插件管理";
         summary.Visible=!mods;AcceptButton=mods || NeedsSetup?null:play;
+        if(ActiveControl!=null && !ActiveControl.Visible)ActiveControl=null;
         Invalidate(true);
     }
     bool VerifyHome(){
-        int embedded=0;
-        foreach(var name in typeof(Journal).Assembly.GetManifestResourceNames())
-            if(name.StartsWith("home.",StringComparison.Ordinal))embedded++;
-        if(art.Count!=embedded || !play.Visible || !book.Visible || install.Visible)return false;
+        if(!art.ContainsKey(Hero) || art[Hero]==null || !play.Visible || !book.Visible || install.Visible)return false;
         manage.PerformClick();
         if(!maintenance || play.Visible || book.Visible || !check.Visible || !install.Visible || !watch.Visible || !clean.Visible || !shortcut.Visible)return false;
         manage.PerformClick();
@@ -72,6 +59,43 @@ sealed partial class Journal {
         g.SmoothingMode=SmoothingMode.AntiAlias;g.InterpolationMode=InterpolationMode.HighQualityBicubic;
         g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
     }
+    static void JournalSymbol(Graphics g,int index,int y,Color accent){
+        var saved=g.Save();
+        g.TranslateTransform(80,y);
+        using(var fill=new LinearGradientBrush(new Rectangle(-34,-34,68,68),Color.FromArgb(130,accent),Color.FromArgb(13,23,40),70f))
+            g.FillEllipse(fill,-34,-34,68,68);
+        using(var p=new Pen(Paper,2.7f)){
+            p.LineJoin=LineJoin.Round;p.StartCap=p.EndCap=LineCap.Round;
+            if(index==0){
+                foreach(int sign in new[]{-1,1}){
+                    using(var page=new GraphicsPath()){
+                        page.AddBezier(0,-10,sign*5,-15,sign*13,-16,sign*19,-14);
+                        page.AddLine(sign*19,-14,sign*19,12);
+                        page.AddBezier(sign*19,12,sign*13,10,sign*5,11,0,16);
+                        page.CloseFigure();g.DrawPath(p,page);
+                    }
+                }
+                Star(g,Gold,10,-2,6);
+            }else if(index==1){
+                g.DrawBezier(p,-14,12,-12,-7,14,9,14,-11);
+                g.DrawEllipse(p,-19,10,9,9);
+                Star(g,Gold,14,-13,9);Star(g,accent,-12,-10,5);
+            }else if(index==2){
+                using(var heart=new GraphicsPath()){
+                    heart.AddBezier(0,-9,-10,-25,-34,-7,0,17);
+                    heart.AddBezier(0,17,34,-7,10,-25,0,-9);
+                    g.DrawPath(p,heart);
+                }
+                Star(g,Gold,0,-1,7);
+            }else{
+                g.DrawLines(p,new[]{new Point(-21,-2),new Point(-11,-15),new Point(0,-19),new Point(11,-15),new Point(21,-2)});
+                g.DrawLines(p,new[]{new Point(-16,-2),new Point(-16,15),new Point(16,15),new Point(16,-2)});
+                g.DrawRectangle(p,-7,1,14,14);g.DrawLine(p,-6,2,6,14);g.DrawLine(p,6,2,-6,14);
+                Star(g,Gold,0,-9,5);
+            }
+        }
+        g.Restore(saved);
+    }
     protected override void OnPaint(PaintEventArgs e){
         base.OnPaint(e);
         var g=e.Graphics;Prepare(g);
@@ -101,10 +125,18 @@ sealed partial class Journal {
         using(var path=Round(26,61,848,274,15)){
             var save=g.Save();g.SetClip(path,CombineMode.Intersect);
             Bitmap img;
-            if(art.TryGetValue("library_hero.jpg",out img))g.DrawImage(img,26,61,848,274);
+            if(art.TryGetValue(Hero,out img) && img!=null){
+                float scale=Math.Max(848f/img.Width,274f/img.Height);
+                float w=img.Width*scale,h=img.Height*scale;
+                g.DrawImage(img,26+(848-w)/2,61+(274-h)/2,w,h);
+            }
             using(var shade=new LinearGradientBrush(new Rectangle(25,61,376,274),Color.FromArgb(188,9,16,30),Color.FromArgb(0,9,16,30),0f))g.FillRectangle(shade,26,61,374,274);
-            if(art.TryGetValue("logo.png",out img))g.DrawImage(img,NeedsSetup?new Rectangle(73,66,231,136):new Rectangle(59,73,289,170));
-            else LabelAt(g,"DQM 4",53,91,305,126,48,Paper,true,true);
+            if(art.TryGetValue(Logo,out img))g.DrawImage(img,NeedsSetup?new Rectangle(73,66,231,136):new Rectangle(59,73,289,170));
+            else{
+                Star(g,Gold,66,104,9);
+                LabelAt(g,"DQM4   /   FIELD JOURNAL",85,90,280,28,13,Gold,true);
+                LabelAt(g,"原野手记",48,112,306,70,46,Paper,true);
+            }
             if(NeedsSetup){
                 using(var shadow=new LinearGradientBrush(new Rectangle(25,185,368,150),Color.FromArgb(0,9,16,30),Color.FromArgb(199,9,16,30),90f))g.FillRectangle(shadow,26,185,366,150);
                 LabelAt(g,missing?"常驻 Mod 文件缺失":"首次使用  ·  推荐安装常驻 Mod",52,190,335,30,17,Paper,true);
@@ -141,6 +173,8 @@ sealed partial class Journal {
         protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hot=down=false;Invalidate();}
         protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e);down=true;Invalidate();}
         protected override void OnMouseUp(MouseEventArgs e){base.OnMouseUp(e);down=false;Invalidate();}
+        protected override void OnGotFocus(EventArgs e){base.OnGotFocus(e);Invalidate();}
+        protected override void OnLostFocus(EventArgs e){base.OnLostFocus(e);Invalidate();}
         protected override void OnTextChanged(EventArgs e){base.OnTextChanged(e);AccessibleName=Text;Invalidate();}
         protected override void OnPaint(PaintEventArgs e){
             var g=e.Graphics;Prepare(g);
@@ -161,6 +195,8 @@ sealed partial class Journal {
                             circle.AddEllipse(45,y-35,70,70);g.SetClip(circle,CombineMode.Intersect);
                             g.DrawImage(img,41,y-39,78,78);
                         }g.Restore(saved);
+                    }else if(index<4){
+                        JournalSymbol(g,index,y,accent);
                     }else{
                         using(var b=new LinearGradientBrush(new Rectangle(45,y-35,70,70),Color.FromArgb(255,237,145),Color.FromArgb(228,134,36),60f))g.FillEllipse(b,45,y-35,70,70);
                         using(var pen=new Pen(Color.FromArgb(154,84,23),2))g.DrawEllipse(pen,51,y-29,58,58);

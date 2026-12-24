@@ -19,11 +19,13 @@ struct Ref {
 struct Actor : Ref {
     Kind kind{};
 };
-enum class Type {ignore,table,pot,chest};
+enum class Type {ignore,table,pot,chest,root,flower};
 struct Scan {
-    uint32_t pot=0,chest=0,table=0,fixed=0,random=0,world=0,level=0;
+    uint32_t pot=0,chest=0,root=0,flower=0,table=0,fixed=0,random=0,world=0,level=0;
     Layout layout;
     int access=0,state=0,owner=0;
+    int mesh01=0,mesh02=0;
+    BoolColumn hiddenCol,eventOnlyCol,visibleCol;
     std::unordered_map<Ptr,Type> classes;
     Diagnostics info{};
     Ptr previous=nullptr;
@@ -36,6 +38,7 @@ struct Scan {
     bool scanned=false;
     void begin(){
         pot=name(L"FieldPotObject");chest=name(L"FieldTresureBoxObject");
+        root=name(L"FieldCampRoot");flower=name(L"FieldFlower");
         table=name(L"DataTable");fixed=name(L"DT_FieldFixedItemPlacement");random=name(L"DT_FieldRandomItemPlacement");
         world=name(L"World");level=name(L"Level");
         previous=nullptr;classes.clear();actors.clear();sheets[0]={};sheets[1]={};
@@ -50,6 +53,8 @@ struct Scan {
             if(baseType(cls,table))it->second=Type::table;
             else if(baseType(cls,pot))it->second=Type::pot;
             else if(baseType(cls,chest))it->second=Type::chest;
+            else if(baseType(cls,root))it->second=Type::root;
+            else if(baseType(cls,flower))it->second=Type::flower;
         }
         return last=it->second;
     }
@@ -63,22 +68,58 @@ struct Scan {
         if(t==Type::table){
             auto id=read<uint32_t>(p,0x18);
             if(id && (id==fixed || id==random))sheets[id==random?1:0]=ref;
-        }else if(actors.size()<4096)actors.push_back({ref,t==Type::pot?Kind::pot:Kind::chest});
+        }else if(actors.size()<4096){
+            Kind k=t==Type::pot?Kind::pot:t==Type::chest?Kind::chest:t==Type::root?Kind::root:Kind::flower;
+            actors.push_back({ref,k});
+        }
     }
     void finish(){
         if(!layout.next && !actors.empty()){
-            auto cls=actors.front().cls;
-            if(!actors.front().live())return;
-            layout.calibrate(baseType(cls,name(L"Actor")));
-            auto component=layout.field(baseType(cls,name(L"FieldAccessObject")),name(L"_access_actor_component"));
-            auto guide=layout.field(baseType(cls,name(L"FieldExamineBase")),name(L"_guide_type"));
-            if(component.size!=8 || component.offset<0x1e0 || guide.offset<component.offset+8){
-                layout={};return;
+            for(auto& a:actors){
+                if(!a.live())continue;
+                auto actorType=baseType(a.cls,name(L"Actor"));
+                if(actorType && layout.calibrate(actorType)){
+                    hiddenCol=layout.boolField(actorType,name(L"bHidden"));
+                    break;
+                }
             }
-            access=component.offset;
-            state=guide.offset-4;
         }
         if(!layout.next)return;
+        if(!access){
+            for(auto& a:actors){
+                if(a.kind!=Kind::pot && a.kind!=Kind::chest)continue;
+                if(!a.live())continue;
+                auto component=layout.field(baseType(a.cls,name(L"FieldAccessObject")),name(L"_access_actor_component"));
+                auto guide=layout.field(baseType(a.cls,name(L"FieldExamineBase")),name(L"_guide_type"));
+                if(component.size==8 && component.offset>=0x1e0 && guide.offset>=component.offset+8){
+                    access=component.offset;
+                    state=guide.offset-4;
+                }
+                break;
+            }
+        }
+        if(!mesh01){
+            for(auto& a:actors){
+                if(a.kind!=Kind::root && a.kind!=Kind::flower)continue;
+                auto obj=a.live();
+                if(!obj)continue;
+                auto plantType=baseType(a.cls,name(L"FieldPlantBase"));
+                if(!plantType)break;
+                auto m1=layout.field(plantType,name(L"_mesh_01"));
+                auto m2=layout.field(plantType,name(L"_mesh_02"));
+                auto ev=layout.boolField(plantType,name(L"_is_event_only"));
+                if(m1.size==8 && m2.size==8){
+                    mesh01=m1.offset;mesh02=m2.offset;eventOnlyCol=ev;
+                    Ptr comp=read<Ptr>(obj,mesh01);
+                    if(!comp)comp=read<Ptr>(obj,mesh02);
+                    if(comp){
+                        auto scType=baseType(read<Ptr>(comp,0x10),name(L"SceneComponent"));
+                        if(scType)visibleCol=layout.boolField(scType,name(L"bVisible"));
+                    }
+                }
+                break;
+            }
+        }
         for(int i=0;i<2;++i){
             auto data=sheets[i].live();
             if(data)catalog[i].bind(data,baseType(sheets[i].cls,table),layout,i!=0);
@@ -104,7 +145,7 @@ struct Scan {
         auto w=worldOf(camera);
         if(!w)return {};
         if(w!=currentWorld){currentWorld=w;++scope;}
-        info={1,uint32_t(actors.size()),0,0,0,uint32_t(layout.next!=0)};
+        info={1,uint32_t(actors.size()),0,0,0,uint32_t(layout.next!=0 && (access!=0 || mesh01!=0))};
         if(!layout.next)return {scope,{}};
         for(int i=0;i<2;++i)catalog[i].step(sheets[i].live());
         info.fixed=uint32_t(catalog[0].ready().size());
@@ -113,6 +154,21 @@ struct Scan {
         for(auto& ref:actors){
             auto obj=ref.live();
             if(!obj || worldOf(read<Ptr>(obj,0x20))!=w)continue;
+            if(ref.kind==Kind::root || ref.kind==Kind::flower){
+                if(!mesh01 || !mesh02 || !visibleCol.valid())continue;
+                if(hiddenCol.valid() && hiddenCol.readFrom(obj))continue;
+                if(eventOnlyCol.valid() && eventOnlyCol.readFrom(obj))continue;
+                Ptr before=read<Ptr>(obj,mesh01),after=read<Ptr>(obj,mesh02);
+                if(!before || !after)continue;
+                if(!visibleCol.readFrom(before) || visibleCol.readFrom(after))continue;
+                double x=0,y=0,z=0;
+                if(!SafeReadCompWorldPos(read<void*>(obj,0x1b8),&x,&y,&z))continue;
+                if(std::abs(x-cam.x)>12000 || std::abs(y-cam.y)>12000 || std::abs(z-cam.z)>1500)continue;
+                ++info.usable;
+                samples.push_back({uint32_t(ref.index)+1,ref.kind,0,true,x,y,z,{}});
+                continue;
+            }
+            if(!access)continue;
             auto status=read<int>(obj,state,-1);
             if(status<0 || status>10)continue;
             auto eligible=read<unsigned char>(obj,access-16)==1;

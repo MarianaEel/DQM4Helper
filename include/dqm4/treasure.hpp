@@ -4,7 +4,7 @@
 #include <set>
 namespace dqm4::v1::treasure {
 // Separate optional stream. Frames replace the full visible set, including empty sets.
-enum class Kind:uint32_t { pot=1,chest,crate };
+enum class Kind:uint32_t { pot=1,chest,crate,root,flower };
 enum class Reward:uint32_t { unknown=0,medal,other };
 enum class State:uint32_t { unknown=0,available,collected };
 struct Object {
@@ -42,7 +42,7 @@ inline bool valid(const Frame& f,const Snapshot& s,uint64_t now){
     std::set<uint32_t> ids;
     for(uint32_t i=0;i<f.count;i++){
         auto& a=f.items[i];
-        if(!a.id || !ids.insert(a.id).second || uint32_t(a.kind)<1 || uint32_t(a.kind)>3 ||
+        if(!a.id || !ids.insert(a.id).second || uint32_t(a.kind)<1 || uint32_t(a.kind)>5 ||
             uint32_t(a.reward)>2 || uint32_t(a.state)>2 || !(a.x>=0 && a.x<=1 && a.y>=0 && a.y<=1)
             || a.meters< -1 || a.meters>9999)return false;
     }

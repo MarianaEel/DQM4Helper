@@ -48,29 +48,12 @@ struct Profiles {
     int maxCap[6]{};
     std::set<Species> wanted,inFlight,fromWiki;
     std::map<Species,ULONGLONG> retry;
-    HANDLE worker=nullptr;
-    bool online=true;
-    ~Profiles(){if(worker)CloseHandle(worker);}
-    void tick(HWND hwnd){
-        if(worker){
-            if(WaitForSingleObject(worker,0)==WAIT_TIMEOUT)return;
-            CloseHandle(worker);worker=nullptr;
-            for(auto id:inFlight)custom.erase(id);
-            inFlight.clear();
-            InvalidateRect(hwnd,nullptr,FALSE);return;
-        }
-        if(!online || wanted.empty())return;
-        auto now=GetTickCount64();
-        std::wstring args;
-        for(auto id:wanted){
-            if(retry[id]>now)continue;
-            retry[id]=now+60000;
-            args+=L" "+std::to_wstring(id-Book::offset);
-            inFlight.insert(id);
-            if(inFlight.size()>=6)break;
-        }
-        if(args.empty())return;
-        auto script=root.parent_path()/L"src"/L"wiki_icons.py";
+    HANDLE worker=nullptr,bulkWorker=nullptr;
+    bool online=false,canFetch=false;
+    int cachedCount=0,totalCount=0;
+    ULONGLONG lastCountAt=0;
+    ~Profiles(){if(worker)CloseHandle(worker);if(bulkWorker)CloseHandle(bulkWorker);}
+    std::filesystem::path findPython() const {
         wchar_t home[2048]{};
         DWORD length=GetEnvironmentVariableW(L"USERPROFILE",home,2048);
         std::filesystem::path python;
@@ -89,6 +72,90 @@ struct Profiles {
                 if(count && count<32768)python=path;
             }
         }
+        return python;
+    }
+    void refreshCacheCount(){
+        int n=0;
+        std::error_code ec;
+        auto portraits=root/L"portraits";
+        auto cache=root.parent_path()/L"build"/L"wiki-icons";
+        for(auto& [id,_]:profiles){
+            auto filename=std::to_wstring(id-Book::offset)+L".png";
+            if(std::filesystem::is_regular_file(portraits/filename,ec) ||
+               std::filesystem::is_regular_file(cache/filename,ec))++n;
+        }
+        cachedCount=n;
+        totalCount=int(profiles.size());
+        lastCountAt=GetTickCount64();
+    }
+    bool bulkRunning() const {return bulkWorker!=nullptr;}
+    bool startBulk(HWND hwnd){
+#ifdef DQM4_PUBLIC_BUILD
+        (void)hwnd;return false;
+#else
+        if(!canFetch || bulkWorker)return false;
+        auto script=root.parent_path()/L"src"/L"wiki_icons.py";
+        auto python=findPython();
+        std::error_code ec;
+        if(!python.is_absolute() || !std::filesystem::is_regular_file(script,ec))return false;
+        std::wstring cmd=L"\""+python.wstring()+L"\" -I \""+script.wstring()+L"\" --all";
+        STARTUPINFOW startup{};startup.cb=sizeof(startup);
+        PROCESS_INFORMATION process{};
+        if(CreateProcessW(python.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,
+                          root.c_str(),&startup,&process)){
+            CloseHandle(process.hThread);bulkWorker=process.hProcess;
+            refreshCacheCount();
+            if(hwnd)InvalidateRect(hwnd,nullptr,FALSE);
+            return true;
+        }
+        return false;
+#endif
+    }
+    void tick(HWND hwnd){
+#ifdef DQM4_PUBLIC_BUILD
+        (void)hwnd;
+#else
+        if(!canFetch)return;
+        if(bulkWorker){
+            if(WaitForSingleObject(bulkWorker,0)!=WAIT_TIMEOUT){
+                CloseHandle(bulkWorker);bulkWorker=nullptr;
+                for(auto it=custom.begin();it!=custom.end();){
+                    if(!it->second)it=custom.erase(it);
+                    else ++it;
+                }
+                retry.clear();
+                refreshCacheCount();
+                InvalidateRect(hwnd,nullptr,FALSE);
+                return;
+            }
+            if(GetTickCount64()-lastCountAt>=800){
+                int prev=cachedCount;
+                refreshCacheCount();
+                if(cachedCount!=prev)InvalidateRect(hwnd,nullptr,FALSE);
+            }
+        }
+        if(worker){
+            if(WaitForSingleObject(worker,0)==WAIT_TIMEOUT)return;
+            CloseHandle(worker);worker=nullptr;
+            for(auto id:inFlight)custom.erase(id);
+            inFlight.clear();
+            refreshCacheCount();
+            InvalidateRect(hwnd,nullptr,FALSE);return;
+        }
+        if(!online || wanted.empty() || bulkWorker)return;
+        auto now=GetTickCount64();
+        std::wstring args;
+        for(auto id:wanted){
+            if(retry[id]>now)continue;
+            retry[id]=now+60000;
+            args+=L" "+std::to_wstring(id-Book::offset);
+            inFlight.insert(id);
+            if(inFlight.size()>=6)break;
+        }
+        if(args.empty())return;
+        auto script=root.parent_path()/L"src"/L"wiki_icons.py";
+        auto python=findPython();
+        std::error_code ec;
         if(!python.is_absolute() || !std::filesystem::is_regular_file(script,ec)){inFlight.clear();return;}
         std::wstring cmd=L"\""+python.wstring()+L"\" -I \""+script.wstring()+L"\""+args;
         STARTUPINFOW startup{};startup.cb=sizeof(startup);
@@ -98,6 +165,7 @@ struct Profiles {
             CloseHandle(process.hThread);worker=process.hProcess;
         }else inFlight.clear();
         InvalidateRect(hwnd,nullptr,FALSE);
+#endif
     }
     std::filesystem::path root;
     std::map<Species,std::unique_ptr<Bitmap>> custom;
@@ -105,19 +173,39 @@ struct Profiles {
     void load(std::filesystem::path data){
         // Scale once on menu initialization. No image I/O in the field render loop.
         banner.reset();
-        Bitmap original((data/L"home"/L"library_hero.jpg").c_str());
-        if(original.GetLastStatus()==Ok && original.GetWidth()>0){
+        wchar_t fromLauncher[32768]{};
+        auto length=GetEnvironmentVariableW(L"DQM4_LOCAL_HERO",fromLauncher,32768);
+        std::vector<std::filesystem::path> candidates={data/L"home"/L"library_hero.jpg"};
+        if(length>0 && length<32768 && fromLauncher[1]==L':' && fromLauncher[2]==L'\\'){
+            std::filesystem::path path(fromLauncher);
+            if((path.filename()==L"library_hero.jpg" || path.filename()==L"3681610_library_hero.jpg")
+                && path.wstring().find(L"\\appcache\\librarycache\\")!=std::wstring::npos)candidates.push_back(path);
+        }
+        candidates.push_back(data/L"meadow.png");
+        for(auto& file:candidates){
+            std::error_code ec;
+            if(!std::filesystem::is_regular_file(file,ec) || std::filesystem::file_size(file,ec)>16*1024*1024)continue;
+            Bitmap original(file.c_str());
+            if(original.GetLastStatus()!=Ok || !original.GetWidth() || !original.GetHeight() ||
+               uint64_t(original.GetWidth())*original.GetHeight()>20000000)continue;
             banner=std::make_unique<Bitmap>(288,63,PixelFormat32bppPARGB);
             Graphics strip(banner.get());strip.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-            strip.DrawImage(&original,0,-7,288,93);
+            if(strip.DrawImage(&original,0,-7,288,93)!=Ok){banner.reset();continue;}
             LinearGradientBrush fade(Point(0,0),Point(288,0),Color(journalInk),Color(journalInk));
             Color tones[]={Color(journalInk),Color(journalInk),Color(0x18101622),Color(0x18101622),Color(journalInk)};
             REAL stops[]={0.f,.31f,.45f,.79f,1.f};
             fade.SetInterpolationColors(tones,stops,5);
             strip.FillRectangle(&fade,0,0,288,63);
+            break;
         }
         root=data;
-        std::ifstream(data.parent_path()/L"build"/L"wiki.ini")>>online;
+        online=canFetch=false;
+#ifndef DQM4_PUBLIC_BUILD
+        std::error_code ec;
+        canFetch=std::filesystem::is_regular_file(data/L"wiki.tsv",ec) &&
+                 std::filesystem::is_regular_file(data.parent_path()/L"src"/L"wiki_icons.py",ec);
+        if(canFetch)std::ifstream(data.parent_path()/L"build"/L"wiki.ini")>>online;
+#endif
         std::ifstream in(data/L"stats.tsv");
         for(std::string line;std::getline(in,line);){
             std::istringstream row(line);
@@ -129,6 +217,7 @@ struct Profiles {
             profiles[id+Book::offset]=info;
             for(int j=0;j<6;++j)maxCap[j]=std::max(maxCap[j],info.cap[j]);
         }
+        refreshCacheCount();
     }
     bool matches(Species id,const std::wstring& q)const{
         if(!profiles.contains(id))return false;

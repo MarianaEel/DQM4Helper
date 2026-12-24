@@ -54,15 +54,25 @@ Batch project(uint64_t scope,const flat::OverlayCamera& cam,float width,float he
     if(!scope || !cam.valid)return {};
     struct Group {const Sample* first=nullptr;bool conflict=false,blocked=false;};
     std::map<std::wstring,Group> groups;
+    Batch batch{scope,{}};
     for(auto& a:samples){
-        if(!a.id || a.key.empty())continue;
+        if(!a.id)continue;
+        if(a.kind==Kind::root || a.kind==Kind::flower){
+            if(a.state!=0 || !a.eligible)continue;
+            float x=0,y=0,d=0;
+            if(std::abs(a.z-cam.z)>1500 ||
+               !flat::ProjectWorldToScreen(cam,a.x,a.y,a.z+90,width,height,x,y,d) ||
+               !(x>=0 && x<=width && y>=0 && y<=height && d<=12000))continue;
+            batch.items.push_back({a.id,a.kind,Reward::unknown,State::available,x/width,y/height,int32_t(std::lround(d/100))});
+            continue;
+        }
+        if(a.key.empty())continue;
         auto& g=groups[a.key];
         if(a.state!=0)g.blocked=true;
         if(!a.eligible)continue;
         if(g.first)g.conflict=true;
         else g.first=&a;
     }
-    Batch batch{scope,{}};
     for(auto& [key,g]:groups){
         if(!g.first || g.conflict || g.blocked)continue;
         auto& a=*g.first;
@@ -88,7 +98,12 @@ Batch project(uint64_t scope,const flat::OverlayCamera& cam,float width,float he
             batch.items.push_back({a.id,kind,reward,State::available,x/width,y/height,int32_t(std::lround(d/100))});
     }
     std::sort(batch.items.begin(),batch.items.end(),[](auto& a,auto& b){
-        if(a.reward!=b.reward)return a.reward==Reward::medal;
+        auto rank=[](const Object& o){
+            if(o.reward==Reward::medal)return 0;
+            if(o.kind==Kind::root || o.kind==Kind::flower)return 1;
+            return 2;
+        };
+        if(rank(a)!=rank(b))return rank(a)<rank(b);
         return a.meters!=b.meters?a.meters<b.meters:a.id<b.id;
     });
     if(batch.items.size()>128)batch.items.resize(128);

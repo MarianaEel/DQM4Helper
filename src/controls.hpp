@@ -29,7 +29,7 @@ struct Options {
 struct Controls {
     static constexpr int width=856,height=616,perPage=5;
     enum {close=1,nearby,dex,goals,routes,medals,settings,prev,next,mode=10,size=20,alpha=30,side=40,list=50,display,
-          reset=60,filter,detail,prefer,prioritize,chooseRecipe,inspectRecipe,spotFilter,trackSpot,alert,inc=70,dec,remove,wikiToggle,attributes,habitats,uses,moreInfo,jump,findPlace,onlyPots,cycleContainers,focusMedals};
+          reset=60,filter,detail,prefer,prioritize,chooseRecipe,inspectRecipe,spotFilter,trackSpot,alert,inc=70,dec,remove,wikiToggle,bulkCache,attributes,habitats,uses,moreInfo,jump,findPlace,onlyPots,cycleContainers,togglePlants,focusMedals};
     struct Hit {Box rect;int action;Species id;};
     std::vector<Hit> hits;
     std::filesystem::path directory;
@@ -69,39 +69,44 @@ struct Controls {
             if(std::all_of(placeTerms.begin(),placeTerms.end(),[&](auto& term){return location.find(term)!=std::wstring::npos;}))return true;
         return false;
     }
-    bool notifyMedals=true,containerFeed=false,medalFocus=false;
+    bool notifyMedals=true,containerFeed=false,medalFocus=false,showPlants=true,trackingMouse=false;
     treasure::Diagnostics scan{};
-    unsigned stars=0,questions=0;
+    unsigned stars=0,questions=0,roots=0,flowers=0;
     bool updateScan(bool connected,const treasure::Frame& frame,treasure::Diagnostics info){
-        unsigned goldCount=0,pendingCount=0;
+        unsigned goldCount=0,pendingCount=0,rootCount=0,flowerCount=0;
         if(connected){
             for(uint32_t i=0;i<frame.count && i<128;++i){
                 auto& a=frame.items[i];
                 if(a.state!=treasure::State::available)continue;
-                if(a.reward==treasure::Reward::medal)++goldCount;
-                if(a.reward==treasure::Reward::unknown)++pendingCount;
+                if(a.kind==treasure::Kind::root)++rootCount;
+                else if(a.kind==treasure::Kind::flower)++flowerCount;
+                else if(a.reward==treasure::Reward::medal)++goldCount;
+                else if(a.reward==treasure::Reward::unknown)++pendingCount;
             }
         }else info={};
-        bool changed=containerFeed!=connected || scan!=info || stars!=goldCount || questions!=pendingCount;
-        scan=info;stars=goldCount;questions=pendingCount;containerFeed=connected;
+        bool changed=containerFeed!=connected || scan!=info || stars!=goldCount || questions!=pendingCount || roots!=rootCount || flowers!=flowerCount;
+        scan=info;stars=goldCount;questions=pendingCount;roots=rootCount;flowers=flowerCount;containerFeed=connected;
         return changed;
     }
     std::wstring scanSummary() const {
-        if(offline)return L"容器位置  ·  离线";
-        if(!containerFeed)return L"容器位置  ·  等待原野数据";
-        if(scan.version && !scan.actors)return L"原野已连接  ·  暂未发现容器";
-        if(scan.version && !scan.layout)return L"检测到容器  ·  状态暂不可读";
-        return L"视野内   ★ "+std::to_wstring(stars)+L" 枚徽章    ·    "+std::to_wstring(questions)+L" 处待调查";
+        if(offline)return L"原野探索  ·  离线";
+        if(!containerFeed)return L"原野探索  ·  等待原野数据";
+        if(scan.version && !scan.actors)return L"原野已连接  ·  暂未发现容器或树根";
+        if(scan.version && !scan.layout)return L"检测到物件  ·  状态暂不可读";
+        std::wstring s=L"视野内  ★ "+std::to_wstring(stars)+L" 徽章";
+        if(roots || flowers)s+=L"  ·  "+std::to_wstring(roots)+L" 树根  ·  "+std::to_wstring(flowers)+L" 花";
+        else s+=L"  ·  "+std::to_wstring(questions)+L" 待调查";
+        return s;
     }
     std::wstring scanTip() const {
-        if(offline)return L"进入游戏后，可在原野查看实时标记。";
+        if(offline)return L"进入游戏后，自动高亮未浇水树根、花与徽章容器。";
         if(!containerFeed)return L"请回到原野，并确认已加载新版插件。";
-        if(scan.version && !scan.actors)return L"请靠近罐子或宝箱，等场景加载完成。";
+        if(scan.version && !scan.actors)return L"靠近罐子、宝箱或生命树根与花后自动标记。";
         if(scan.version && !scan.layout)return L"已暂停标记，可继续使用左侧地点线索。";
-        if(containerMode==0)return L"标记已关闭。点击下方按钮开启。";
+        if(containerMode==0 && !showPlants)return L"容器与树根标记均已关闭。点击下方按钮开启。";
         if(scan.version && !scan.fixed && !scan.random)return L"奖励表未就绪，未核实的容器只显示问号。";
-        if(containerMode==1 && questions)return L"待调查已隐藏。点下方按钮显示蓝色问号。";
-        return L"金星表示奖励已确认，问号表示奖励未知。";
+        if(containerMode==1 && questions)return L"待调查已隐藏。树根与花浇水后会自动消失。";
+        return L"金星=小徽章，青绿=树根，樱粉=树花（浇水后隐藏）。";
     }
     int containerMode=1;
     int spotView=0;
@@ -110,6 +115,7 @@ struct Controls {
         std::ifstream in(directory/L"medals.ini");
         if(!(in>>tracked>>notifyMedals) || tracked>std::size(spots)){tracked=0;notifyMedals=true;}
         int saved=1;containerMode=(in>>saved && saved>=0 && saved<=2)?saved:1;
+        int plants=1;showPlants=(in>>plants)?(plants!=0):true;
     }
     int view=0;
     Species selected=0;
@@ -221,21 +227,27 @@ struct Controls {
             selected=id;tab=dex;page=0;cursor=-1;infoMode=attributes;infoPage=0;
         }
         if(action==wikiToggle){
+            if(!art.canFetch)return;
             art.online=!art.online;art.retry.clear();
             std::ofstream out(directory/L"wiki.ini");out<<art.online;out.close();saveError=!out;
             if(hwnd)InvalidateRect(hwnd,nullptr,FALSE);
+            return;
+        }
+        if(action==bulkCache){
+            if(art.canFetch)art.startBulk(hwnd);
             return;
         }
         if(action==close){dismiss();return;}
         if(action>=nearby && action<=settings){tab=action;page=0;cursor=-1;selected=0;trail.clear();infoPage=0;infoMode=attributes;}
         if(action==onlyPots){potsOnly=!potsOnly;page=0;cursor=-1;}
         if(action==spotFilter){spotView=(spotView+1)%3;page=0;}
-        if(action==trackSpot || action==alert || action==cycleContainers || action==focusMedals){
+        if(action==trackSpot || action==alert || action==cycleContainers || action==togglePlants || action==focusMedals){
             if(action==focusMedals){medalFocus=!medalFocus;if(medalFocus)notifyMedals=true;}
+            else if(action==togglePlants)showPlants=!showPlants;
             else if(action==cycleContainers)containerMode=(containerMode+1)%3;
             else if(action==alert){notifyMedals=!notifyMedals;if(!notifyMedals)medalFocus=false;}
             else if(id && id<=std::size(spots))tracked=tracked==id?0:id;
-            std::ofstream out(directory/L"medals.ini");out<<tracked<<" "<<notifyMedals<<" "<<containerMode;out.close();saveError=!out;
+            std::ofstream out(directory/L"medals.ini");out<<tracked<<" "<<notifyMedals<<" "<<containerMode<<" "<<showPlants;out.close();saveError=!out;
         }
         if(action==filter){view=(view+1)%5;page=0;}
         if(action==detail || action==inspectRecipe){
@@ -314,6 +326,8 @@ struct Controls {
                 }
             }
         }else if(hits[first].action==dec)++cursor;
+        if(cursor>=first && cursor<end && hits[cursor].id && book.entries.contains(hits[cursor].id))
+            previewId=hits[cursor].id;
         if(hwnd)InvalidateRect(hwnd,nullptr,FALSE);
     }
     void paint(Graphics& g){
@@ -326,8 +340,9 @@ struct Controls {
         text(g,L"原野手记",68,14,109,22,white,true);
         text(g,L"DQM4   /   COMPANION",171,22,153,11,soft,true);
         if((tab==dex && !selected) || tab==medals){
-            pill(g,{24,139,246,38},panelBlue,edgeBlue);
-            Pen glass{Color(soft),1.5f};g.DrawEllipse(&glass,37,150,12,12);g.DrawLine(&glass,47,161,52,166);
+            bool searchFocused=search && GetFocus()==search;
+            pill(g,{24,139,246,38},panelBlue,searchFocused?gold:edgeBlue);
+            Pen glass{Color(searchFocused?gold:soft),1.5f};g.DrawEllipse(&glass,37,150,12,12);g.DrawLine(&glass,47,161,52,166);
         }
         auto button=[&](Box b,const std::wstring& title,int action,bool on=false,Species id=0){
             const bool focus=int(hits.size())==cursor;
@@ -335,27 +350,37 @@ struct Controls {
             hits.push_back({b,action,id});
             const bool mainTab=action>=nearby && action<=settings;
             const bool infoTab=action>=attributes && action<=uses;
-            const bool quiet=action==detail || action==inspectRecipe || action==jump || action==findPlace || action==close || action==prev || action==next;
-            const bool wish=action==inc && tab==dex && !selected;
+            const bool quiet=action==detail || action==inspectRecipe || action==jump || action==findPlace || action==prev || action==next;
+            const bool wish=action==inc && ((tab==dex && !selected) || (tab==nearby && !pins.counts.contains(id)));
             const bool pinned=wish && pins.counts.contains(id);
             DWORD ink=on?gold:over?white:soft;
             if(mainTab){
-                if(on || over)pill(g,{b.x+1,b.y+2,b.w-3,b.h-5},on?gold:panelBlue,on?0xffffe4b6:edgeBlue);
+                if(on || over)pill(g,{b.x+1,b.y+2,b.w-3,b.h-5},on?gold:0xff24334a,on?0xffffe4b6:0xff4a6485);
                 if(on)ink=journalInk;
             }else if(infoTab){
-                if(over && !on)pill(g,{b.x+4,b.y+4,b.w-8,b.h-8},0xff2b3b55,edgeBlue);
+                if(over && !on)pill(g,{b.x+4,b.y+4,b.w-8,b.h-8},0xff2b3b55,0xff476082);
                 if(on)g.FillRectangle(&accent,b.x+18,b.y+b.h-3,b.w-36,2);
+            }else if(action==close){
+                pill(g,b,over?0xff4d2833:panelBlue,focus?gold:over?0xffc46273:edgeBlue);
+                ink=over?white:soft;
             }else if(wish){
-                ink=pinned?journalInk:gold;
-                pill(g,b,pinned?gold:over?0xff493d32:0xff282a31,over || pinned?gold:0xff705b40);
-            }else if(quiet && !over && action!=close){
-                ink=skyBlue;
+                ink=pinned?journalInk:over?0xffffe4b0:gold;
+                pill(g,b,pinned?(over?0xffffdda8:gold):over?0xff3e352d:0xff232833,focus?white:over || pinned?gold:0xff6c5a40);
+            }else if(quiet){
+                if(over)pill(g,b,0xff26364d,focus?gold:0xff4c698c);
+                ink=over?white:skyBlue;
             }else{
-                pill(g,b,on?(over?0xffffdda8:gold):(over?0xff31425a:panelBlue),
-                         focus?gold:over?skyBlue:on?0xffffe5b1:edgeBlue);
+                pill(g,b,on?(over?0xffffdda8:gold):(over?0xff2d3f58:panelBlue),
+                         focus?(on?white:gold):over?skyBlue:on?0xffffe5b1:edgeBlue);
                 if(on)ink=journalInk;
             }
-            if(focus){SolidBrush bar{Color(on && !infoTab?journalInk:gold)};g.FillRectangle(&bar,b.x+10,b.y+b.h-6,b.w-20,2);}
+            if(focus && !infoTab){
+                Pen ring{Color(on?white:gold),1.6f};
+                GraphicsPath fp;int r=std::min({18,b.w,b.h});
+                fp.AddArc(b.x-1,b.y-1,r,r,180,90);fp.AddArc(b.x+b.w-r+1,b.y-1,r,r,270,90);
+                fp.AddArc(b.x+b.w-r+1,b.y+b.h-r+1,r,r,0,90);fp.AddArc(b.x-1,b.y+b.h-r+1,r,r,90,90);
+                fp.CloseFigure();g.DrawPath(&ring,&fp);
+            }
             Font f(L"Microsoft YaHei",mainTab?15.f:14.f,on || mainTab || infoTab?FontStyleBold:FontStyleRegular,UnitPixel);
             SolidBrush brush{Color(ink)};
             StringFormat fmt;fmt.SetAlignment(StringAlignmentCenter);fmt.SetLineAlignment(StringAlignmentCenter);fmt.SetFormatFlags(StringFormatFlagsNoWrap);fmt.SetTrimming(StringTrimmingEllipsisCharacter);
@@ -407,8 +432,9 @@ struct Controls {
             g.FillRectangle(&divider,482,319,326,1);
             text(g,scanSummary(),480,334,326,15,stars?gold:containerFeed?mint:soft,true);
             text(g,scanTip(),480,359,330,13,soft);
-            const wchar_t* modes[]={L"关闭",L"只看确认徽章",L"确认徽章和待调查"};
-            button({482,389,325,37},std::wstring(L"容器标记   ·   ")+modes[containerMode]+L"    ›",cycleContainers);
+            const wchar_t* modes[]={L"容器 · 关",L"容器 · 仅徽章",L"容器 · 全部"};
+            button({482,389,180,37},std::wstring(modes[containerMode])+L"  ›",cycleContainers);
+            button({670,389,137,37},showPlants?L"树根与花  开":L"树根与花  关",togglePlants,showPlants);
             text(g,L"怪物掉落机会",480,437,326,14,gold,true);
             text(g,L"宝箱怪、食人箱、恶魔罐、罐子怪",480,460,328,13,soft);
             button({482,492,152,40},notifyMedals?L"掉落提醒   开":L"掉落提醒   关",alert,notifyMedals);
@@ -417,15 +443,21 @@ struct Controls {
             static const wchar_t* filters[]={L"全部",L"未收集",L"持有",L"缺料",L"未知"};
             static const wchar_t* prefs[]={L"均衡",L"少配种",L"少招募",L"优先驯服"};
             if(tab==routes){
-                button({24,138,135,34},std::wstring(L"偏好 · ")+prefs[book.preference],prefer,true);
+                button({24,138,135,34},std::wstring(L"偏好 · ")+prefs[book.preference]+L"  ›",prefer,false);
                 text(g,book.nextAction.empty()?L"按库存估算，等级和血统请在游戏确认":L"下一步   "+book.nextAction,168,145,270,13,book.nextAction.empty()?soft:gold,true);
             }else if(selected){
                 button({24,138,65,34},L"返回",detail);
                 text(g,book.name(selected),98,143,217,16,white,true);
-                button({324,138,114,34},pins.counts.contains(selected)?L"目标 +1":L"加入愿望",inc,true,selected);
+                button({324,138,114,34},pins.counts.contains(selected)?L"★ 目标 +1":L"＋ 加入愿望",inc,pins.counts.contains(selected),selected);
             }else{
                 if(!search)text(g,L"名字、地点、特性  空格组合",60,146,207,14,soft);
                 button({282,139,156,38},std::wstring(filters[view])+L"   "+std::to_wstring(ids.size())+L"   ›",filter);
+            }
+            Species rowFocus=0;
+            if(tab==dex && !selected && page*perPage<int(ids.size())){
+                int end=std::min(int(ids.size()),page*perPage+perPage);
+                for(int j=page*perPage;j<end;++j)if(ids[j]==previewId){rowFocus=previewId;break;}
+                if(!rowFocus)rowFocus=ids[page*perPage];
             }
             if(ids.empty()){
                 auto hint=tab==routes?L"在图鉴中加入愿望，即可查看配种路线":selected?L"没有已收录的配方，请看右侧获取地点":L"没有符合条件的怪物";
@@ -475,9 +507,8 @@ struct Controls {
                     auto st=frozen?frozen->lookup(id):Stock{};
                     auto state=st.owned?L"持有 "+std::to_wstring(*st.owned):L"库存未知";
                     if(st.record==Record::unseen || st.record==Record::seen)state=L"未收集";
-                    if(!locked && (int(hits.size())==active || int(hits.size()+1)==active))previewId=id;
-                    if((!previewId && !i) || previewId==id){
-                        pill(g,{23,y-8,420,60},0xff24354b,0xff56708c);
+                    if(rowFocus==id){
+                        pill(g,{23,y-8,420,60},0xff223248,locked?gold:0xff56708c);
                         Pen ring{Color(gold),1.4f};g.DrawEllipse(&ring,31,y-4,52,52);
                     }
                     art.icon(g,id,34,y-1,46);
@@ -510,6 +541,12 @@ struct Controls {
                 text(g,tab==nearby?(offline?L"暂无持有记录":L"附近没有可显示的怪物"):L"还没有置顶目标",60,259,370,19,white,true);
                 text(g,tab==nearby?(offline?L"连接助手并进入原野后会自动同步。":L"返回原野靠近怪物后，再打开面板。"):L"在「图鉴」中点愿望即可开始追踪。",60,303,380,15,soft);
             }
+            Species listFocus=0;
+            if(page*perPage<int(ids.size())){
+                int end=std::min(int(ids.size()),page*perPage+perPage);
+                for(int j=page*perPage;j<end;++j)if(ids[j]==previewId){listFocus=previewId;break;}
+                if(!listFocus)listFocus=ids[page*perPage];
+            }
             for(int i=0;i<perPage && page*perPage+i<int(ids.size());++i){
                 auto id=ids[page*perPage+i];int y=196+66*i;
                 auto stock=frozen?frozen->lookup(id):Stock{};
@@ -517,7 +554,7 @@ struct Controls {
                 int n=pins.counts.contains(id)?pins.counts.at(id):0;
                 bool portrait=book.entries.contains(id);
                 if(portrait){
-                    if(previewId==id || (!previewId && !i))pill(g,{23,y-8,420,60},0xff24354b,0xff56708c);
+                    if(listFocus==id)pill(g,{23,y-8,420,60},0xff223248,0xff56708c);
                     art.icon(g,id,32,y,43);
                 }
                 int left=portrait?82:26;
@@ -528,11 +565,11 @@ struct Controls {
                 if(stock.record==Record::unseen || stock.record==Record::seen)desc+=L"   ·   未收集";
                 if(n && tab!=goals && desc.find(L"未收集")==std::wstring::npos)desc+=L"   ·   目标 "+std::to_wstring(n);
                 text(g,desc,left,y+27,n?242-left:335-left,13,n?gold:soft);
-                if(!n)button({338,y+5,99,33},L"＋ 添加",inc,true,id);
+                if(!n)button({338,y+5,99,33},L"＋ 添加",inc,false,id);
                 else{
                     button({245,y+5,34,33},L"−",dec,false,id);
                     text(g,std::to_wstring(n),288,y+11,41,15,white,true);
-                    button({327,y+5,34,33},L"＋",inc,true,id);
+                    button({327,y+5,34,33},L"＋",inc,false,id);
                     button({370,y+5,67,33},L"移除",remove,false,id);
                 }
             }
@@ -627,8 +664,18 @@ struct Controls {
         SolidBrush line{Color(0xff304157)};g.FillRectangle(&line,24,571,808,1);
         if(tab==dex && !selected)
             text(g,locked?L"已锁定   ·   再点当前行解锁":L"点击头像或名称锁定资料",632,584,211,13,locked?gold:soft);
-        if(tab==settings)
-            button({650,576,181,34},art.online?L"Wiki 头像  ·  联网":L"Wiki 头像  ·  仅本地",wikiToggle,art.online);
+        if(tab==settings){
+            if(art.canFetch){
+                std::wstring cacheLabel=art.bulkRunning()
+                    ?L"缓存中 "+std::to_wstring(art.cachedCount)+L"/"+std::to_wstring(art.totalCount)
+                    :(art.totalCount && art.cachedCount>=art.totalCount)
+                        ?L"本地头像 "+std::to_wstring(art.cachedCount)+L"/"+std::to_wstring(art.totalCount)
+                        :L"预缓存头像 "+std::to_wstring(art.cachedCount)+L"/"+std::to_wstring(art.totalCount);
+                button({474,578,170,30},cacheLabel,bulkCache,art.bulkRunning());
+                button({652,578,180,30},art.online?L"Wiki 头像 · 联网":L"Wiki 头像 · 仅本地",wikiToggle,art.online);
+            }
+            else text(g,L"头像  ·  仅本地",706,584,126,13,soft,true);
+        }
         text(g,saveError?L"设置写入失败，请检查助手目录权限。":(tab==routes?L"数量齐仅指库存，配种前请核对等级、加值与血统":selected?L"固定后优先按此配方规划   ·   取消固定恢复自动选择":L"Tab 切栏   ·   方向键选择   ·   Enter 确认   ·   F10 返回"),25,584,670,13,saveError?gold:soft);
     }
     static LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
@@ -642,10 +689,14 @@ struct Controls {
             SetDCBrushColor(dc,RGB(29,39,56));return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
         }
         case WM_COMMAND:
-            if(reinterpret_cast<HWND>(lp)==c->search && HIWORD(wp)==EN_CHANGE && !c->restoringQuery){
-                wchar_t value[80]{};
-                GetWindowTextW(c->search,value,80);(c->tab==medals?c->spotQuery:c->query)=value;c->previewId=0;c->locked=false;c->page=0;c->cursor=-1;
-                c->populate();InvalidateRect(h,nullptr,FALSE);UpdateWindow(h);
+            if(reinterpret_cast<HWND>(lp)==c->search){
+                if(HIWORD(wp)==EN_CHANGE && !c->restoringQuery){
+                    wchar_t value[80]{};
+                    GetWindowTextW(c->search,value,80);(c->tab==medals?c->spotQuery:c->query)=value;c->previewId=0;c->locked=false;c->page=0;c->cursor=-1;
+                    c->populate();InvalidateRect(h,nullptr,FALSE);UpdateWindow(h);
+                }else if(HIWORD(wp)==EN_SETFOCUS || HIWORD(wp)==EN_KILLFOCUS){
+                    InvalidateRect(h,nullptr,FALSE);
+                }
             }
             return 0;
         case WM_KEYDOWN:
@@ -666,7 +717,15 @@ struct Controls {
         case WM_CLOSE:c->dismiss();return 0;
         case WM_SYSKEYDOWN:if(c->offline && wp==VK_F10){c->dismiss();return 0;}break;
         case WM_MOUSEWHEEL:c->act(GET_WHEEL_DELTA_WPARAM(wp)>0?prev:next);return 0;
+        case WM_MOUSELEAVE:
+            c->trackingMouse=false;
+            if(c->hover!=-1){c->hover=-1;InvalidateRect(h,nullptr,FALSE);}
+            return 0;
         case WM_MOUSEMOVE:case WM_LBUTTONDOWN:{
+            if(msg==WM_MOUSEMOVE && !c->trackingMouse){
+                TRACKMOUSEEVENT tme{sizeof(tme),TME_LEAVE,h,0};
+                if(TrackMouseEvent(&tme))c->trackingMouse=true;
+            }
             int x=int(GET_X_LPARAM(lp)/c->zoom),y=int(GET_Y_LPARAM(lp)/c->zoom);
             if(msg==WM_LBUTTONDOWN && c->tab==dex && !c->selected && x>=24 && x<271 && y>=187 && y<517){
                 c->selectRow(c->page*perPage+(y-187)/66);

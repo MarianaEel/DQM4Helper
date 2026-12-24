@@ -9,7 +9,7 @@ using namespace Gdiplus;
 constexpr int W=1024,H=576,top=95,area=360;
 constexpr DWORD mint=0xff85dfcb,gold=0xffffce82,lilac=0xffc9b3ff,white=0xfff7f7fa,soft=0xffb8bcce;
 constexpr DWORD journalInk=0xff101622,panelBlue=0xff1d2738,edgeBlue=0xff344760;
-constexpr DWORD skyBlue=0xff98c9fa;
+constexpr DWORD skyBlue=0xff98c9fa,blossom=0xffff9ac7;
 inline void spark(Graphics& g,int x,int y,int r,DWORD tint){
     int k=std::max(1,r/4);
     Point pts[]={{x,y-r},{x+k,y-k},{x+r,y},{x+k,y+k},{x,y+r},{x-k,y+k},{x-r,y},{x-k,y-k}};
@@ -62,7 +62,7 @@ inline void paintCards(Graphics& g,const std::vector<Label>& labels) {
     for (const auto& l: labels) {
         auto b=l.rect;
         auto& c=l.card;
-        auto accent=c.medal || c.shortage.value_or(0)>0 ? gold : c.container ? skyBlue : c.candidate ? mint : c.uncollected ? lilac : soft;
+        auto accent=c.plant==1 ? mint : c.plant==2 ? blossom : c.medal || c.shortage.value_or(0)>0 ? gold : c.container ? skyBlue : c.candidate ? mint : c.uncollected ? lilac : soft;
         Pen p{Color(accent),1.2f};
         g.DrawLine(&p,l.ax,l.ay,std::clamp(l.ax,b.x+10,b.x+b.w-10),b.y>l.ay?b.y:b.y+b.h);
         SolidBrush dot{Color(accent)};
@@ -72,16 +72,16 @@ inline void paintCards(Graphics& g,const std::vector<Label>& labels) {
         auto b=l.rect;
         auto& c=l.card;
         bool need=c.shortage.value_or(0)>0;
-        auto accent=c.medal || need ? gold : c.container ? skyBlue : c.candidate ? mint : c.uncollected ? lilac : soft;
-        pill(g,b,c.highlighted()||c.selected?0xf4101622:0xe01d2738,c.selected?mint:c.highlighted()?(accent&0x88ffffff):0x99607895);
-        if(c.container && !c.medal)text(g,L"?",b.x+6,b.y+6,16,15,skyBlue,true);
+        auto accent=c.plant==1 ? mint : c.plant==2 ? blossom : c.medal || need ? gold : c.container ? skyBlue : c.candidate ? mint : c.uncollected ? lilac : soft;
+        pill(g,b,c.highlighted()||c.selected?0xf4101622:0xe01d2738,c.selected?mint:c.highlighted()?(accent&0xb8ffffff):0x99607895);
+        if(c.container && !c.medal && !c.plant)text(g,L"?",b.x+6,b.y+6,16,15,skyBlue,true);
         else if(c.highlighted() || c.selected)spark(g,b.x+12,b.y+17,6,accent);
         else{SolidBrush marker{Color(accent)};g.FillEllipse(&marker,b.x+9,b.y+14,5,5);}
         text(g,wide(c.actor.label),b.x+21,b.y+6,b.w-(c.selected?72:29),16,c.highlighted()||c.selected?white:soft,true);
         if(c.selected)text(g,L"选中",b.x+b.w-48,b.y+8,44,13,mint,true);
         if(b.h<50) continue;
         int x=b.x+11;
-        if(c.uncollected) {text(g,L"未收集",x,b.y+33,58,14,lilac,true); x+=60;}
+        if(c.uncollected) {text(g,L"未收集",x,b.y+30,58,14,lilac,true); x+=60;}
         std::wstring detail;
         if(c.target){
             detail=(c.owned?std::to_wstring(*c.owned):L"?")+L" / "+std::to_wstring(c.target);

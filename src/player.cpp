@@ -248,7 +248,7 @@ int run(bool test,DWORD pid){
             if(ui.medalFocus)std::erase_if(rows,[](const auto& c){return !c.medal;});
             if(connected){
                 auto before=rows.size();
-                field::appendObjects(rows,containers,test?1:ui.containerMode);
+                field::appendObjects(rows,containers,test?1:ui.containerMode,test?false:(ui.showPlants && !ui.medalFocus));
                 if(test && rows.size()>before)foundMedal=true;
                 if(test && foundMedal && containers.count && containers.items[0].state==treasure::State::collected && rows.size()==before)removedMedal=true;
             }

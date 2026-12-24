@@ -15,14 +15,27 @@ struct Card {
     bool detailed=false;
     bool candidate=false,medal=false;
     bool container=false;
-    bool highlighted() const { return container || medal || candidate || uncollected || shortage.value_or(0) > 0; }
+    int plant=0; // 1=生命树之根, 2=生命树之花
+    bool highlighted() const { return container || plant || medal || candidate || uncollected || shortage.value_or(0) > 0; }
 };
-// 0 off, 1 confirmed only, 2 also show unverified searchable objects.
-inline void appendObjects(std::vector<Card>& rows,const treasure::Frame& frame,int mode){
-    if(!mode)return;
+// mode: 0 off, 1 confirmed medals only, 2 also show unverified searchable objects.
+// showPlants: show unwatered Tree of Life roots and flowers.
+inline void appendObjects(std::vector<Card>& rows,const treasure::Frame& frame,int mode,bool showPlants=true){
+    if(!mode && !showPlants)return;
     for(uint32_t i=0;i<frame.count && i<128;++i){
         const auto& item=frame.items[i];
-        if(item.state!=treasure::State::available || item.reward==treasure::Reward::other)continue;
+        if(item.state!=treasure::State::available)continue;
+        if(item.kind==treasure::Kind::root || item.kind==treasure::Kind::flower){
+            if(!showPlants)continue;
+            bool isRoot=item.kind==treasure::Kind::root;
+            std::string title=isRoot?"生命树之根":"生命树之花";
+            if(item.meters>=0)title+="  "+std::to_string(item.meters)+"m";
+            Card card{{0,title,item.x,item.y},false,0};
+            card.container=true;card.plant=isRoot?1:2;
+            rows.push_back(std::move(card));
+            continue;
+        }
+        if(!mode || item.reward==treasure::Reward::other)continue;
         bool known=item.reward==treasure::Reward::medal;
         if(!known && mode!=2)continue;
         std::string title=known?"小徽章":"待调查";

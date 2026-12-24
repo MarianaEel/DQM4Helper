@@ -134,7 +134,7 @@ sealed partial class Journal : Form {
         FormBorderStyle=FormBorderStyle.None;MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;
         ClientSize=new Size(900,612);DoubleBuffered=true;
         Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-        LoadArt();
+        LoadArt(initial=="--preview-fallback");
         ActionButton("显示设置",590,12,105,36,"settings",delegate{OpenPage(7);});
         manage=ActionButton("插件管理",701,12,105,36,"manage",delegate{SetPage(!maintenance);});
         ActionButton("最小化",813,12,36,36,"min",delegate{WindowState=FormWindowState.Minimized;});
@@ -208,6 +208,9 @@ sealed partial class Journal : Form {
         string program=view?At(@"build\DQM4-Overlay.exe"):Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe");
         string args=view?"--book "+page:"-NoLogo -NoProfile -NonInteractive -File \""+At(@"provider\TestSession.ps1")+"\" -Mode "+task+" -Launcher -Ticket "+token;
         var p=new ProcessStartInfo(program,args){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Root};
+        // Only pass the resolved path to our own child process, never persist the image.
+        p.EnvironmentVariables.Remove("DQM4_LOCAL_HERO");
+        if(heroPath!=null)p.EnvironmentVariables["DQM4_LOCAL_HERO"]=heroPath;
         if(!view){p.EnvironmentVariables.Remove("PSModulePath");p.RedirectStandardOutput=true;p.RedirectStandardError=true;p.StandardOutputEncoding=Encoding.UTF8;p.StandardErrorEncoding=Encoding.UTF8;}
         return p;
     }
@@ -301,12 +304,12 @@ sealed partial class Journal : Form {
             }
             Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
             using(var window=new Journal(ev,initial)){
-                if(initial=="--preview" || initial=="--preview-mod" || initial=="--preview-guide"){
+                if(initial=="--preview" || initial=="--preview-mod" || initial=="--preview-guide" || initial=="--preview-fallback"){
                     window.FormBorderStyle=FormBorderStyle.None;
                     window.ClientSize=new Size(900,612);
                     using(var bmp=new Bitmap(900,612)){
                         window.Opacity=0;window.ShowInTaskbar=false;window.Show();
-                        if(initial=="--preview" && !window.VerifyHome())return 22;
+                        if((initial=="--preview" || initial=="--preview-fallback") && !window.VerifyHome())return 22;
                         if(initial=="--preview-guide"){
                             window.resident=false;window.missing=false;window.Guide();
                             if(window.play.Text!="安装常驻 Mod" || window.connect.Text!="临时启动" || window.AcceptButton!=null)return 23;
@@ -317,7 +320,7 @@ sealed partial class Journal : Form {
                             window.status.Text="安装完成。可直接启动，或在「插件管理」开启托盘自动连接。";
                         }
                         window.DrawToBitmap(bmp,window.ClientRectangle);
-                        bmp.Save(At(initial=="--preview"?@"build\launcher.png":initial=="--preview-guide"?@"build\installed-demo.png":@"build\plugins.png"),System.Drawing.Imaging.ImageFormat.Png);
+                        bmp.Save(At(initial=="--preview-fallback"?@"build\launcher-fallback.png":initial=="--preview"?@"build\launcher.png":initial=="--preview-guide"?@"build\installed-demo.png":@"build\plugins.png"),System.Drawing.Imaging.ImageFormat.Png);
                     }
                     return 0;
                 }

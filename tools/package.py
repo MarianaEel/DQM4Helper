@@ -13,7 +13,7 @@ FILES = """
 原野手记.exe README.md LICENSE API.md CONTRIBUTING.md 原野测试说明.md 小徽章调研.md
 检查环境.cmd 开始原野测试.cmd 离线图鉴.cmd 移除测试模块.cmd 跨进程验证.cmd
 data/LICENSE.txt data/SOURCES.md data/locations.tsv data/recipes.tsv
-data/species.tsv data/stats.tsv data/wiki.tsv src/wiki_icons.py
+data/species.tsv data/stats.tsv data/meadow.png
 provider/TestSession.ps1 third_party/flat/LICENSE
 build/DQM4-Check.exe build/DQM4-Feed.exe build/DQM4-Overlay.exe
 build/field/winhttp.dll build/field/LICENSE build/field/THIRD_PARTY_LICENSES.txt
@@ -28,8 +28,11 @@ def package(version):
     content = {name: (ROOT / name).read_bytes() for name in FILES}
     if any(not data for data in content.values()):
         raise ValueError('Empty release input')
-    if b'home.library_hero.jpg' in content['原野手记.exe'] or b'home.logo.png' in content['原野手记.exe']:
+    if any(('home.' + name).encode() in content['原野手记.exe']
+           for name in ['library_hero.jpg','logo.png','3.png','29.png','7.png','10.png']):
         raise ValueError('Local artwork embedded in launcher')
+    if 'wiki_icons.py'.encode('utf-16le') in content['build/DQM4-Overlay.exe']:
+        raise ValueError('Rebuild with DQM4_PUBLIC_BUILD=1 for local-only portraits')
     module = sha256(content['build/field/winhttp.dll']).hexdigest().upper()
     script = 'provider/TestSession.ps1'
     source = content[script].decode('utf-8-sig')

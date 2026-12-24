@@ -30,6 +30,15 @@ struct Column {
     uint32_t type=0;
     bool valid() const{return offset>=0 && size>0;}
 };
+struct BoolColumn {
+    int offset=-1;
+    unsigned char mask=0;
+    bool valid() const{return offset>=0 && mask!=0;}
+    bool readFrom(Ptr obj,bool fallback=false) const {
+        if(!obj || !valid())return fallback;
+        return (read<unsigned char>(obj,offset)&mask)!=0;
+    }
+};
 struct Layout {
     int next=0;
     Column field(Ptr type,uint32_t key) const {
@@ -43,6 +52,31 @@ struct Layout {
             auto size=read<int>(f,next+0x1c);
             if(offset<0 || size<=0 || size>limit || offset>limit-size)return {};
             return {offset,size,read<uint32_t>(read<Ptr>(f,8),0)};
+        }
+        return {};
+    }
+    BoolColumn boolField(Ptr type,uint32_t key) const {
+        if(!next || !key)return {};
+        int limit=read<int>(type,0x58);
+        if(limit<=0 || limit>65536)return {};
+        auto f=read<Ptr>(type,0x50);
+        for(int i=0;f && i<512;++i,f=read<Ptr>(f,next)){
+            if(read<uint32_t>(f,next+8)!=key)continue;
+            auto offset=read<int>(f,next+0x2c,-1);
+            auto size=read<int>(f,next+0x1c);
+            if(offset<0 || size!=1 || offset>=limit)return {};
+            for(int base:{next+0x58,next+0x54,next+0x50}){
+                auto fieldSize=read<unsigned char>(f,base);
+                auto byteOff=read<unsigned char>(f,base+1);
+                auto byteMask=read<unsigned char>(f,base+2);
+                auto fieldMask=read<unsigned char>(f,base+3);
+                bool powerOfTwo=byteMask!=0 && (byteMask&(byteMask-1))==0;
+                if(fieldSize==1 && byteOff<4 && (powerOfTwo || byteMask==0xff) &&
+                   (fieldMask==byteMask || fieldMask==0xff) && offset+byteOff<limit){
+                    return {offset+byteOff,byteMask};
+                }
+            }
+            return {offset,0xff};
         }
         return {};
     }

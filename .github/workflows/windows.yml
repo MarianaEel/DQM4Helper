@@ -13,6 +13,8 @@ permissions:
 jobs:
   build:
     name: Build, test and package
+    env:
+      DQM4_PUBLIC_BUILD: '1'
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
@@ -32,6 +34,9 @@ jobs:
       - name: Build desktop apps and run tests
         shell: cmd
         run: call build.cmd
+      - name: Test Steam artwork discovery and offline fallback
+        shell: powershell
+        run: ./tests/Artwork.ps1
       - name: Verify package and test installation in an isolated directory
         shell: pwsh
         run: |

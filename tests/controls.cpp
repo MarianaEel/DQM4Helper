@@ -11,6 +11,7 @@ int main(){
         assert(std::filesystem::create_directory(root));
         c.directory=root;
         assert(c.book.load("data"));c.art.load("data");
+        assert(c.art.banner);
         auto s=std::make_shared<Snapshot>();
         s->inventory={{1,{Record::recruited,2}},{2,{Record::unseen,0}},{3,{Record::seen,0}}};
         s->visible={{1,"史莱姆骑士",.3f,.5f},{2,"小恶魔",.5f,.5f},{2,"小恶魔",.6f,.5f},
@@ -38,20 +39,24 @@ int main(){
         }
         {
             using namespace treasure;
-            Frame f{};f.count=3;
-            f.items[0]={1,Kind::pot,Reward::medal,State::available,.25f,.7f,12};
-            f.items[1]={2,Kind::chest,Reward::unknown,State::available,.75f,.7f};
+            Frame f{};f.count=5;
+            f.items[0]={1,Kind::pot,Reward::medal,State::available,.22f,.42f,12};
+            f.items[1]={2,Kind::chest,Reward::unknown,State::available,.76f,.42f};
             f.items[2]={3,Kind::crate,Reward::other,State::available,.65f,.7f};
+            f.items[3]={4,Kind::root,Reward::unknown,State::available,.25f,.82f,24};
+            f.items[4]={5,Kind::flower,Reward::unknown,State::available,.75f,.82f,16};
             std::vector<field::Card> rows;
-            field::appendObjects(rows,f,0);assert(rows.empty());
-            field::appendObjects(rows,f,1);assert(rows.size()==1 && rows[0].medal);
-            rows.clear();field::appendObjects(rows,f,2);assert(rows.size()==2 && !rows[1].medal);
-            Bitmap view(560,142);
+            field::appendObjects(rows,f,0,false);assert(rows.empty());
+            field::appendObjects(rows,f,1,false);assert(rows.size()==1 && rows[0].medal);
+            rows.clear();field::appendObjects(rows,f,2,false);assert(rows.size()==2 && !rows[1].medal);
+            rows.clear();field::appendObjects(rows,f,0,true);assert(rows.size()==2 && rows[0].plant==1 && rows[1].plant==2);
+            rows.clear();field::appendObjects(rows,f,2,true);assert(rows.size()==4);
+            Bitmap view(560,200);
             {Graphics g(&view);g.Clear(Color(0xff25344a));configure(g);
-             text(g,L"容器标记预览   /   模拟数据",19,10,400,14,soft,true);
-             paintCards(g,arrange(rows,560,142));}
+             text(g,L"原野探索标记预览   /   模拟数据",19,10,400,14,soft,true);
+             paintCards(g,arrange(rows,560,200));}
             assert(view.Save(L"build/containers.png",&png)==Ok);
-            f.items[0].state=State::collected;rows.clear();field::appendObjects(rows,f,1);assert(rows.empty());
+            f.items[0].state=State::collected;rows.clear();field::appendObjects(rows,f,1,false);assert(rows.empty());
         }
         c.act(Controls::inc,1); c.act(Controls::inc,2);
         assert(c.pins.counts.at(1)==3 && c.pins.counts.at(2)==1);
@@ -121,7 +126,10 @@ int main(){
         press(740,510);assert(c.medalFocus && c.notifyMedals);
         press(740,510);assert(!c.medalFocus);
         press(571,405);assert(c.containerMode==2);
-        c.containerMode=0;c.readMedals();assert(c.containerMode==2);
+        c.containerMode=0;c.readMedals();assert(c.containerMode==2 && c.showPlants);
+        press(730,405);assert(!c.showPlants);
+        c.showPlants=true;c.readMedals();assert(!c.showPlants);
+        press(730,405);assert(c.showPlants);
         press(390,200);assert(c.tracked==5);
         press(555,510);assert(!c.notifyMedals);
         press(390,200);assert(!c.tracked);
@@ -175,10 +183,16 @@ int main(){
         c.act(Controls::detail);
         c.act(Controls::settings);
         std::cout<<"348 locations, 580 encyclopedia numbers, 5 plus gates, combined search and child navigation OK\n";
+#ifdef DQM4_PUBLIC_BUILD
+        assert(!c.art.canFetch && !c.art.online);
+        c.act(Controls::wikiToggle);
+        assert(!c.art.online && !std::filesystem::exists(root/L"wiki.ini"));
+#else
         bool initial=c.art.online;
         press(725,590);assert(c.art.online!=initial);
         press(725,590);assert(c.art.online==initial);
         std::filesystem::remove(root/L"wiki.ini");
+#endif
         std::cout<<"Portrait rendering, fallback and network switch OK\n";
         std::cout<<"580 profiles, trait search, medal filters and tracking OK\n";
         c.act(Controls::dex);c.query=L"杀戮机器";c.populate();assert(std::find(c.ids.begin(),c.ids.end(),10029u)!=c.ids.end());
