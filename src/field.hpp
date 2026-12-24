@@ -1,0 +1,76 @@
+#pragma once
+#include "../include/dqm4/v1.hpp"
+#include <algorithm>
+#include "../include/dqm4/treasure.hpp"
+namespace field {
+using namespace dqm4::v1;
+struct Card {
+    Actor actor;
+    bool uncollected;
+    std::optional<int64_t> shortage;
+    int target=0;
+    std::optional<int> owned{};
+    bool selected=false;
+    bool unknown=false;
+    bool detailed=false;
+    bool candidate=false,medal=false;
+    bool container=false;
+    bool highlighted() const { return container || medal || candidate || uncollected || shortage.value_or(0) > 0; }
+};
+// 0 off, 1 confirmed only, 2 also show unverified searchable objects.
+inline void appendObjects(std::vector<Card>& rows,const treasure::Frame& frame,int mode){
+    if(!mode)return;
+    for(uint32_t i=0;i<frame.count && i<128;++i){
+        const auto& item=frame.items[i];
+        if(item.state!=treasure::State::available || item.reward==treasure::Reward::other)continue;
+        bool known=item.reward==treasure::Reward::medal;
+        if(!known && mode!=2)continue;
+        std::string title=known?"小徽章":"待调查";
+        title+=item.kind==treasure::Kind::pot?" · 罐子":item.kind==treasure::Kind::chest?" · 宝箱":" · 木箱";
+        if(item.meters>=0)title+="  "+std::to_string(item.meters)+"m";
+        Card card{{0,title,item.x,item.y},false,0};
+        card.container=true;card.medal=known;
+        rows.push_back(std::move(card));
+    }
+}
+using Needs = std::vector<std::pair<Species,int>>;
+
+class Field {
+    std::shared_ptr<const Snapshot> state_;
+public:
+    explicit Field(const Reading& view):state_(view.status==Status::ready?view.data:nullptr) {}
+    std::optional<int64_t> shortage(Species id, const Needs& needs) const {
+        if (!state_) return {};
+        int64_t demand = 0;
+        for (auto [key,count] : needs) {
+            if (key != id) continue;
+            if (count < 0) return {};
+            demand += count;
+        }
+        if (!demand) return 0;
+        auto i = state_->inventory.find(id);
+        if (i == state_->inventory.end()) return {};
+        const auto& stock = i->second;
+        if (!stock.owned || *stock.owned < 0 ||
+            (*stock.owned > 0 && (stock.record == Record::unseen || stock.record == Record::seen))) return {};
+        return std::max<int64_t>(0,demand - *stock.owned);
+    }
+    std::vector<Card> cards(const Needs& needs) const {
+        std::vector<Card> result;
+        if (!state_ || !state_->inField) return result;
+        for (const auto& actor : state_->visible) {
+            if (!(actor.x >= 0 && actor.x <= 1 && actor.y >= 0 && actor.y <= 1)) continue;
+            auto i = state_->inventory.find(actor.species);
+            Stock s = i == state_->inventory.end() ? Stock{} : i->second;
+            bool missing = (s.record == Record::unseen || s.record == Record::seen)
+                           && (!s.owned || *s.owned == 0);
+            Card card{actor,missing,shortage(actor.species,needs)};
+            for(auto [id,n]:needs) if(id==actor.species && n>0)card.target+=std::min(n,999);
+            card.owned=s.owned;
+            card.unknown=s.record==Record::unknown;
+            result.push_back(std::move(card));
+        }
+        return result;
+    }
+};
+}

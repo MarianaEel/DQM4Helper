@@ -1,0 +1,26 @@
+name: 问题反馈
+description: 报告图鉴、路线、原野标记、启动或安装问题
+body:
+  - type: input
+    id: version
+    attributes:
+      label: 助手版本和游戏构建号
+      placeholder: v0.16.0 / Steam 26482399
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: 使用方式
+      options:
+        - 离线手记
+        - 临时启动
+        - 常驻插件
+        - 模拟回放或编译
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤、预期结果与实际表现
+      description: 若涉及原野，请注明地点、物件和游戏语言。请勿上传存档、账户信息或完整日志。
+    validations:
+      required: true

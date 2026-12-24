@@ -1,0 +1,140 @@
+#pragma once
+#include <array>
+#include <deque>
+#include <unordered_map>
+#include <cstring>
+struct FString {const wchar_t* Data;int Num,Max;};
+struct FUObjectItem {void* obj;int serial;};
+static constexpr uint32_t kSkipObjectFlags=0x18030;
+static int numObjects=8;
+static int* g_UObjectNumPtr=&numObjects;
+static FUObjectItem slots[8]{};
+static void* chunk=slots;
+static void** chunks=&chunk;
+static void*** g_UObjectChunksPtr=&chunks;
+static bool SafeIsSlotStillAlive(FUObjectItem**,int n,void* obj,int idx,int serial){
+    return idx>=0 && idx<n && slots[idx].obj==obj && slots[idx].serial==serial;
+}
+static bool SafeReadCompWorldPos(void* p,double* x,double* y,double* z){
+    if(!p)return false;
+    auto position=static_cast<double*>(p);
+    *x=position[0];*y=position[1];*z=position[2];return true;
+}
+static auto g_NameCtor=+[](uint64_t* id,const wchar_t* text,int){
+    static std::map<std::wstring,size_t> names;
+    *id=names.emplace(text,names.size()+1).first->second;
+};
+static std::wstring FNameToWString(uint64_t){return {};}
+#include "scene.inc"
+
+namespace fixture {
+using namespace companion::scene;
+using namespace companion::loot;
+struct Blob {
+    alignas(8) unsigned char data[1024]{};
+    template<class T> void put(size_t n,T v){
+        assert(n+sizeof(T)<=sizeof(data));
+        std::memcpy(data+n,&v,sizeof(T));
+    }
+    void text(int n,const wchar_t* s){
+        auto length=int(std::wcslen(s))+1;
+        put(n,FString{s,length,length});
+    }
+    void init(const wchar_t* label,Ptr super=nullptr){
+        put(0x18,name(label));put(0x40,super);put(0x58,1024);
+    }
+};
+struct Field {
+    Blob actor,access,examine,pot,worldClass,world,levelClass,level,camera,jar,dt,table,rowType,map,row;
+    double pos[3]={1000,0,0};
+    std::deque<Blob> fields;
+    void column(Blob& cls,const wchar_t* key,int offset,int size=16){
+        auto& f=fields.emplace_back();
+        f.put(0x18,read<Ptr>(cls.data,0x50));f.put(0x20,name(key));f.put(0x34,size);f.put(0x44,offset);
+        cls.put(0x50,f.data);
+    }
+    Field(){
+        actor.init(L"Actor");column(actor,L"RootComponent",0x1b8,8);
+        access.init(L"FieldAccessObject",actor.data);column(access,L"_access_actor_component",0x280,8);
+        examine.init(L"FieldExamineBase",access.data);column(examine,L"_guide_type",0x2a4,4);
+        pot.init(L"FieldPotObject",examine.data);
+        worldClass.init(L"World");world.put(0x10,worldClass.data);
+        levelClass.init(L"Level");level.put(0x10,levelClass.data);level.put(0x20,world.data);
+        camera.put(0x20,level.data);
+        jar.put(0x10,pot.data);jar.put(0x20,level.data);jar.put(0x1b8,pos);
+        jar.text(0x260,L"镇!罐1");jar.put(0x270,1);jar.put(0x2a0,0);
+        dt.init(L"DataTable");column(dt,L"RowStruct",0x28,8);
+        rowType.init(L"FixedRow");
+        column(rowType,L"field_map_id",0);column(rowType,L"id",16);column(rowType,L"symbol",32);
+        column(rowType,L"item",48);column(rowType,L"kind",64);column(rowType,L"num",80,4);
+        table.put(0x10,dt.data);table.put(0x18,name(L"DT_FieldFixedItemPlacement"));
+        table.put(0x28,rowType.data);table.put(0x30,map.data);table.put(0x38,1);table.put(0x3c,1);
+        map.put(8,row.data);row.text(0,L"镇");row.text(16,L"罐1");row.text(32,L"壺");
+        row.text(48,L"ちいさなメダル");row.text(64,L"道具");row.put(80,1);
+    }
+    void discover(){
+        slots[1]={jar.data,1};slots[2]={table.data,2};
+        scan.begin();
+        scan.observe(jar.data,pot.data,1,1);
+        scan.observe(table.data,dt.data,2,2);
+        scan.finish();scan.camera=camera.data;
+    }
+};
+inline void testLoot(){
+    assert(!supported());
+    assert(checkedRoll(true,false,true,0,1).roll==0);
+    assert(checkedRoll(true,false,false,0,1).roll<0);
+    assert(checkedRoll(true,false,true,0,0).roll<0);
+    assert(checkedRoll(true,false,true,10,1).roll<0);
+    assert(!checkedRoll(false,true,true,0,1).taken);
+    Plans fixed,random;
+    random[L"x"]={Kind::crate,true,2,{Reward::other,Reward::medal}};
+    OverlayCamera cam{};cam.valid=true;
+    std::vector<Sample> rows={{1,Kind::chest,0,true,1000,0,0,L"x"}};
+    auto sample=[&](Check c){return project(1,cam,1920,1080,rows,fixed,random,[&](auto&,bool dynamic){assert(dynamic);return c;}).items;};
+    assert(sample({})[0].reward==Reward::unknown);
+    assert(sample({false,0}).empty());
+    assert(sample({false,1})[0].reward==Reward::medal && sample({false,1})[0].kind==Kind::crate);
+    assert(sample({true,-1}).empty());
+    rows.push_back({2,Kind::chest,1,false,1000,0,0,L"x"});
+    assert(sample({false,1}).empty());
+    rows[1].state=0;rows[1].eligible=true;assert(sample({false,1}).empty());
+    rows.pop_back();rows.front().x=-500;assert(sample({}).empty());
+    rows.front().x=1000;rows.front().z=1400;assert(sample({}).empty());
+    rows.clear();
+    for(int i=1;i<=140;++i)rows.push_back({uint32_t(i),Kind::pot,0,true,1000,0,0,std::to_wstring(i)});
+    assert(sample({}).size()==128);
+    Field data;
+    Layout layout;
+    assert(layout.calibrate(data.actor.data));
+    data.actor.put(0x50,nullptr);
+    Layout failed;
+    assert(!failed.calibrate(data.actor.data));
+    Blob randomType,entry;
+    randomType.init(L"RandomRow");
+    data.column(randomType,L"field_map_id",0);data.column(randomType,L"id",16);
+    entry.text(0,L"町");entry.text(16,L"町!箱");
+    int i=0;
+    for(auto suffix:{L"one",L"two",L"three",L"four",L"five",L"six",L"seven",L"eight",L"nine",L"ten"}){
+        int at=32+64*i;
+        auto add=[&](std::wstring prefix,int offset,int size=16){
+            data.column(randomType,(prefix+suffix).c_str(),at+offset,size);
+        };
+        add(L"probability_",0,4);add(L"spawn_kind_",8);add(L"symbol_",24);add(L"item_",40);
+        entry.put(at,i==0 || i==3?1:0);
+        entry.text(at+8,i==0?L"擬態":L"道具");entry.text(at+24,L"茶宝箱");entry.text(at+40,L"小さなメダル");
+        ++i;
+    }
+    data.table.put(0x28,randomType.data);data.map.put(8,entry.data);
+    Sheet sheet;
+    sheet.bind(data.table.data,data.dt.data,layout,true);
+    assert(sheet.ready().empty());
+    sheet.step(data.table.data);
+    auto plan=sheet.ready().at(L"町!箱");
+    assert(plan.slots==2 && plan.kind==Kind::crate && decide(plan,{false,0})==Reward::other);
+    assert(decide(plan,{false,1})==Reward::medal && decide(plan,{false,3})==Reward::unknown);
+    sheet.step(nullptr);assert(sheet.ready().empty());
+    std::cout<<"Random placement table, zero weights, mimic slot, layout rejection and unload OK\n";
+    std::cout<<"Container roll, duplicates, camera and limits OK\n";
+}
+}

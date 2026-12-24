@@ -1,0 +1,26 @@
+/build/
+/dist/
+/.vs/
+__pycache__/
+*.pyc
+*.user
+*.exe
+*.dll
+*.obj
+*.pdb
+*.lib
+*.exp
+*.zip
+*.7z
+*.log
+*.tmp
+*.ini
+.env
+.env.*
+
+# Local artwork, captures and personal notes
+/data/home/
+/data/portraits/
+/data/families.png
+/preview.png
+/接入询问草稿.md

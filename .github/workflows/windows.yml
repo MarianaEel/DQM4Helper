@@ -1,0 +1,85 @@
+name: Windows
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build, test and package
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out the pinned Flat World source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Unnamed-User-01/DQM4-FlatWorld-Overlay
+          ref: cfd4ae00b140b4892d5d4039313e441e24868509
+          path: build/flat-reference
+          persist-credentials: false
+      - name: Build provider and run field fixtures
+        shell: cmd
+        run: call provider\build.cmd
+      - name: Build desktop apps and run tests
+        shell: cmd
+        run: call build.cmd
+      - name: Verify package and test installation in an isolated directory
+        shell: pwsh
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "v0.0.0-ci.$env:GITHUB_RUN_NUMBER" }
+          python tools/package.py $version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: DQM4Helper-Windows-x64
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish Windows package
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: DQM4Helper-Windows-x64
+          path: dist
+      - name: Verify checksum and publish tagged build
+        working-directory: dist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]
+          zip="DQM4Helper-$tag-win-x64.zip"
+          sha256sum -c "$zip.sha256"
+          flags=()
+          if [[ "$tag" == v0.* || "$tag" == *-* ]]; then
+            flags+=(--prerelease --latest=false)
+          fi
+          cat > notes.md <<'NOTES'
+          下载下方 **win-x64.zip**，完整解压后运行 **原野手记.exe**。只查图鉴、配种和愿望清单无需安装 Mod。
+
+          原野助手仅适配 Windows Steam 单机构建 26482399。首次建议使用「临时启动」，游戏内按 F10。升级前请在原目录卸载旧常驻模块。小徽章容器识别仍需实机验证。
+
+          附件包含未签名的桌面程序与可选游戏插件，不含游戏图片。可用同名 .sha256 文件核对下载。请查看包内 README.md、LICENSE 和 data/SOURCES.md。
+          NOTES
+          gh release create "$tag" "$zip" "$zip.sha256" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "DQM4 原野手记 $tag" --notes-file notes.md "${flags[@]}"

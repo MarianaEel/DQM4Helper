@@ -1,0 +1,242 @@
+#pragma once
+#include "routes.hpp"
+#include <array>
+namespace hud {
+struct MedalSpot {const wchar_t *area,*hint,*type;bool fixed;};
+inline constexpr MedalSpot spots[]={
+    {L"枯木城",L"驯服 Q 第 5 题，奖励 10 枚",L"任务",true},
+    {L"漉漉湿原",L"登上悬崖，检查崖顶宝箱",L"固定",true},
+    {L"沉默祠堂 · 地下 1 层",L"南侧宝箱",L"固定",true},
+    {L"涡流海底",L"东侧宝箱",L"固定",true},
+    {L"沉船 · 上层",L"西北角宝箱",L"固定",true},
+    {L"沉船 · 下层",L"东北角宝箱",L"固定",true},
+    {L"枯木平原",L"沿途检查木箱",L"随机",false},
+    {L"沉默祠堂 · 地下 1 层",L"西北角木箱",L"随机",false},
+    {L"盛夏海岸",L"西北小岛的木箱",L"随机",false},
+    {L"盛夏海岸",L"中央小岛的木箱",L"随机",false},
+    {L"沉船 · 下层",L"东南角的罐子",L"随机",false},
+    {L"沉船 · 下层",L"北边木箱",L"随机",false},
+    {L"沉船 · 下层",L"东北木箱",L"随机",false},
+    {L"沉船 · 下层",L"西北木箱",L"随机",false},
+    {L"沉船 · 下层",L"西南木箱",L"随机",false},
+    {L"沉船 · 上层",L"北侧偏西小房间里的罐子",L"随机",false},
+    {L"沉船 · 上层",L"北侧偏东小房间里的罐子",L"随机",false},
+    {L"沉船 · 上层",L"东北角的罐子",L"随机",false},
+    {L"紫电梯田",L"在被遗忘的水田附近找宝箱",L"固定",true},
+    {L"机关大宅 · 1 楼",L"东北角宝箱",L"固定",true},
+    {L"机关大宅 · 地下 1 楼",L"东北角宝箱",L"固定",true},
+    {L"树冰地区",L"西北宝箱",L"固定",true},
+    {L"灾祸之塔 · 2 楼",L"东侧宝箱",L"固定",true},
+    {L"大树地区",L"西南宝箱",L"固定",true},
+    {L"丰收神殿 · 1 楼",L"西北宝箱",L"固定",true},
+    {L"丰收神殿 · 地下 1 楼",L"爬上东北角梯子后开箱",L"固定",true},
+    {L"菠萝宫殿 · 下层",L"东边小房间里的宝箱",L"固定",true},
+    {L"愁叹魔巢 · 6 楼",L"从中央向东找宝箱",L"固定",true},
+    {L"愁叹魔巢 · 11 楼",L"东北宝箱",L"固定",true},
+    {L"愁叹魔巢 · 3 楼",L"北侧宝箱",L"固定",true},
+    {L"枯木城",L"检查城堡东南侧房间的罐子",L"固定",true},
+    {L"枯木镇",L"打破小徽章兑换处的罐子",L"固定",true},
+    {L"丰收神殿 · 2 楼",L"东侧房间的宝箱",L"固定",true},
+    {L"愁叹魔巢 · 6 楼",L"房间中央略偏北的罐子",L"随机",false},
+    {L"愁叹魔巢 · 6 楼",L"东侧的罐子",L"随机",false},
+    {L"愁叹魔巢 · 6 楼",L"南侧的罐子",L"随机",false},
+};
+inline bool medalCandidate(Species id){return id==Book::offset+20 || id==Book::offset+292 || id==Book::offset+304 || id==Book::offset+370;}
+struct Profiles {
+    struct Stats {int cap[6]{};std::wstring traits[6];};
+    std::map<Species,Stats> profiles;
+    int maxCap[6]{};
+    std::set<Species> wanted,inFlight,fromWiki;
+    std::map<Species,ULONGLONG> retry;
+    HANDLE worker=nullptr;
+    bool online=true;
+    ~Profiles(){if(worker)CloseHandle(worker);}
+    void tick(HWND hwnd){
+        if(worker){
+            if(WaitForSingleObject(worker,0)==WAIT_TIMEOUT)return;
+            CloseHandle(worker);worker=nullptr;
+            for(auto id:inFlight)custom.erase(id);
+            inFlight.clear();
+            InvalidateRect(hwnd,nullptr,FALSE);return;
+        }
+        if(!online || wanted.empty())return;
+        auto now=GetTickCount64();
+        std::wstring args;
+        for(auto id:wanted){
+            if(retry[id]>now)continue;
+            retry[id]=now+60000;
+            args+=L" "+std::to_wstring(id-Book::offset);
+            inFlight.insert(id);
+            if(inFlight.size()>=6)break;
+        }
+        if(args.empty())return;
+        auto script=root.parent_path()/L"src"/L"wiki_icons.py";
+        wchar_t home[2048]{};
+        DWORD length=GetEnvironmentVariableW(L"USERPROFILE",home,2048);
+        std::filesystem::path python;
+        std::error_code ec;
+        if(length && length<2048){
+            for(auto env:{L"miniconda3",L"anaconda3"}){
+                auto path=std::filesystem::path(home)/env/L"python.exe";
+                if(std::filesystem::is_regular_file(path,ec)){python=path;break;}
+            }
+        }
+        if(python.empty()){
+            wchar_t path[32768]{},dirs[32768]{};
+            length=GetEnvironmentVariableW(L"PATH",dirs,32768);
+            if(length && length<32768){
+                auto count=SearchPathW(dirs,L"python.exe",nullptr,32768,path,nullptr);
+                if(count && count<32768)python=path;
+            }
+        }
+        if(!python.is_absolute() || !std::filesystem::is_regular_file(script,ec)){inFlight.clear();return;}
+        std::wstring cmd=L"\""+python.wstring()+L"\" -I \""+script.wstring()+L"\""+args;
+        STARTUPINFOW startup{};startup.cb=sizeof(startup);
+        PROCESS_INFORMATION process{};
+        if(CreateProcessW(python.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,
+                          root.c_str(),&startup,&process)){
+            CloseHandle(process.hThread);worker=process.hProcess;
+        }else inFlight.clear();
+        InvalidateRect(hwnd,nullptr,FALSE);
+    }
+    std::filesystem::path root;
+    std::map<Species,std::unique_ptr<Bitmap>> custom;
+    std::unique_ptr<Bitmap> banner;
+    void load(std::filesystem::path data){
+        // Scale once on menu initialization. No image I/O in the field render loop.
+        banner.reset();
+        Bitmap original((data/L"home"/L"library_hero.jpg").c_str());
+        if(original.GetLastStatus()==Ok && original.GetWidth()>0){
+            banner=std::make_unique<Bitmap>(288,63,PixelFormat32bppPARGB);
+            Graphics strip(banner.get());strip.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+            strip.DrawImage(&original,0,-7,288,93);
+            LinearGradientBrush fade(Point(0,0),Point(288,0),Color(journalInk),Color(journalInk));
+            Color tones[]={Color(journalInk),Color(journalInk),Color(0x18101622),Color(0x18101622),Color(journalInk)};
+            REAL stops[]={0.f,.31f,.45f,.79f,1.f};
+            fade.SetInterpolationColors(tones,stops,5);
+            strip.FillRectangle(&fade,0,0,288,63);
+        }
+        root=data;
+        std::ifstream(data.parent_path()/L"build"/L"wiki.ini")>>online;
+        std::ifstream in(data/L"stats.tsv");
+        for(std::string line;std::getline(in,line);){
+            std::istringstream row(line);
+            Species id;Stats info;
+            if(!(row>>id))continue;
+            for(int& cap:info.cap)row>>cap;
+            for(auto& trait:info.traits){std::string label;row>>label;trait=wide(label);}
+            if(!row)continue;
+            profiles[id+Book::offset]=info;
+            for(int j=0;j<6;++j)maxCap[j]=std::max(maxCap[j],info.cap[j]);
+        }
+    }
+    bool matches(Species id,const std::wstring& q)const{
+        if(!profiles.contains(id))return false;
+        for(auto& t:profiles.at(id).traits)if(t.find(q)!=std::wstring::npos)return true;
+        return false;
+    }
+    bool icon(Graphics& g,Species id,int x,int y,int size){
+        if(!custom.contains(id)){
+            auto filename=std::to_wstring(id-Book::offset)+L".png";
+            auto& image=custom[id];
+            std::error_code ec;
+            for(auto folder:{root/L"portraits",root.parent_path()/L"build"/L"wiki-icons",root/L"home"}){
+                auto file=folder/filename;
+                if(!std::filesystem::is_regular_file(file,ec))continue;
+                if(folder.filename()==L"wiki-icons"){
+                    auto stamp=std::filesystem::last_write_time(file,ec);
+                    if(!ec && decltype(stamp)::clock::now()-stamp>std::chrono::hours(24*365))continue;
+                }
+                image.reset(Bitmap::FromFile(file.c_str()));
+                if(image && image->GetLastStatus()==Ok && image->GetWidth() && image->GetHeight()){
+                    if(folder.filename()!=L"portraits")fromWiki.insert(id);
+                    break;
+                }
+                image.reset();
+            }
+        }
+        auto& image=custom.at(id);
+        if(image){
+            int w=int(image->GetWidth()),h=int(image->GetHeight()),d=std::max(w,h);
+            w=size*w/d;h=size*h/d;
+            auto state=g.Save();
+            GraphicsPath circle;circle.AddEllipse(x,y,size,size);
+            g.SetClip(&circle,CombineModeIntersect);
+            g.DrawImage(image.get(),x+(size-w)/2,y+(size-h)/2,w,h);
+            g.Restore(state);return true;
+        }
+        wanted.insert(id);
+        pill(g,{x,y,size,size},0xff1b2531,0xff334155);
+        auto label=std::to_wstring(id-Book::offset);
+        int font=size>60?22:12;
+        text(g,label,x+(size-int(label.size())*font*3/5)/2-2,y+(size-font)/2-3,size,font,soft,true);
+        return false;
+    }
+    static void backdrop(Graphics& g,DWORD tint=0xff34557a){
+        pill(g,{459,82,375,476},panelBlue,edgeBlue);
+        LinearGradientBrush shade(Point(460,82),Point(831,205),Color(0xff20304b),Color(tint));
+        GraphicsPath cap;
+        cap.AddArc(460,83,16,16,180,90);cap.AddArc(817,83,16,16,270,90);
+        cap.AddLine(833,91,833,209);cap.AddLine(833,209,460,209);cap.CloseFigure();
+        g.FillPath(&shade,&cap);
+        auto saved=g.Save();g.SetClip(Rect(460,83,373,126));
+        Pen orbit{Color(0x22edce9a),1.f};
+        g.DrawArc(&orbit,641,52,169,182,206.f,109.f);
+        g.DrawArc(&orbit,604,34,204,242,195.f,85.f);
+        spark(g,647,119,5,0xffd0b895);spark(g,806,173,5,0xffd0b895);
+        spark(g,617,98,3,0xff9c97b8);spark(g,803,105,3,0xffaea7c4);g.Restore(saved);
+    }
+    void draw(Graphics& g,const Book& book,Species id,bool summary=true){
+        DWORD tint=0xff34557a;
+        if(book.entries.contains(id)){
+            const auto& family=book.entries.at(id).family;
+            if(family=="nature" || family=="dragon")tint=0xff235c54;
+            if(family=="beast")tint=0xff734359;
+            if(family=="demon" || family=="undead" || family=="material")tint=0xff504478;
+        }
+        backdrop(g,tint);
+        if(!book.entries.contains(id)){
+            text(g,L"怪物资料",482,113,240,20,white,true);
+            text(g,L"在图鉴中选择怪物查看能力与特性",482,157,272,14,soft);
+            return;
+        }
+        auto& e=book.entries.at(id);
+        Pen ring{Color(gold),1.5f};
+        g.DrawEllipse(&ring,677,90,110,110);
+        auto layer=g.Save();
+        GraphicsPath mask;mask.AddEllipse(682,95,100,100);g.SetClip(&mask);
+        bool specific=icon(g,id,682,95,100);
+        g.Restore(layer);
+        text(g,L"No. "+e.number,482,98,117,13,gold,true);
+        auto label=book.name(id);
+        text(g,label,480,120,195,label.size()>9?16:label.size()>7?19:23,white,true);
+        text(g,wide(e.rank)+L" 级    /    "+Book::family(e.family)+(specific?L"":inFlight.contains(id)?L"   加载中":L"   暂无图"),482,164,196,14,soft);
+        if(!summary || !profiles.contains(id))return;
+        auto& st=profiles.at(id);
+        text(g,L"基础能力上限",481,267,175,15,white,true);
+        text(g,L"以单项最高值为满格",670,269,153,12,soft);
+        const wchar_t* labels[]={L"HP",L"MP",L"攻击",L"防御",L"速度",L"智慧"};
+        for(int j=0;j<6;++j){
+            int y=296+j*22;
+            text(g,labels[j],483,y,50,13,soft,true);
+            int length=211*st.cap[j]/std::max(1,maxCap[j]);
+            rule(g,536,y+9,211,0xff444654);
+            SolidBrush bg{Color(edgeBlue)};
+            g.FillRectangle(&bg,536,y+8,211,5);
+            LinearGradientBrush fill(Point(536,y),Point(747,y),Color(0xff499cdd),Color(0xffa1e1f3));
+            g.FillRectangle(&fill,536,y+8,length,5);
+            for(int n=1;n<5;++n){SolidBrush cut{Color(panelBlue)};g.FillRectangle(&cut,536+42*n,y+8,1,5);}
+            text(g,std::to_wstring(st.cap[j]),765,y-1,60,14,white,true);
+        }
+        rule(g,482,437,328);
+        for(int col=0;col<2;++col){
+            int x=482+col*171;
+            text(g,col?L"L 型追加":L"基础特性",x,448,144,13,col?gold:skyBlue,true);
+            for(int i=0;i<3;++i){
+                spark(g,x+6,486+i*25,4,col?gold:skyBlue);
+                text(g,st.traits[col*3+i],x+16,475+i*25,146,14,white);
+            }
+        }
+    }
+};
+}
