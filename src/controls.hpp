@@ -35,7 +35,8 @@ struct Controls {
     static constexpr int width=856,height=616,perPage=5;
     enum {close=1,nearby,dex,skills,goals,routes,medals,settings,prev,next,mode=10,size=20,alpha=30,side=40,list=50,display,flatWorldToggle,
           reset=60,filter,detail,prefer,prioritize,chooseRecipe,inspectRecipe,spotFilter,trackSpot,alert,inc=70,dec,remove,wikiToggle,bulkCache,attributes,habitats,uses,moreInfo,jump,findPlace,onlyPots,cycleContainers,togglePlants,focusMedals,
-          setStatus=100,setRank=110,setFamily=130,setSort=150,clearDexFilter=160,toggleTree=161,selectRouteTarget=162,skillFilterBtn=163,searchSkillOwners=164};
+          setStatus=100,setRank=110,setFamily=130,setSort=150,clearDexFilter=160,toggleTree=161,selectRouteTarget=162,skillFilterBtn=163,searchSkillOwners=164,
+          toggleSkillGoal=165,startBindSkill=166,finishBindSkill=167,goalsSubTab=168,removeSkillGoal=169,viewSkillRoute=170,selectRouteSkill=171};
     struct Hit {Box rect;int action;Species id;};
     std::vector<Hit> hits;
     std::filesystem::path directory;
@@ -143,11 +144,11 @@ struct Controls {
         int saved=1;containerMode=(in>>saved && saved>=0 && saved<=2)?saved:1;
         int plants=1;showPlants=(in>>plants)?(plants!=0):true;
     }
-    int view=0,rankFilter=0,familyFilter=0,sortMode=0,skillFilter=0,previewSkill=0;
+    int view=0,rankFilter=0,familyFilter=0,sortMode=0,skillFilter=0,previewSkill=0,goalsMode=0,routeSkillIdx=-1;
     bool filterOpen=false,treeView=true,hoverSkill=false;
     std::wstring hoverTrait;
     int activeDexFilters() const { return (view!=0)+(rankFilter!=0)+(familyFilter!=0)+(sortMode!=0); }
-    Species selected=0,routeTarget=0;
+    Species selected=0,routeTarget=0,bindMonster=0;
     std::wstring query,spotQuery,skillQuery;
     std::vector<int> skillIds;
     int searchTab=0;
@@ -171,7 +172,7 @@ struct Controls {
         ids.clear();
         Snapshot empty{};
         const auto& snap=frozen?*frozen:empty;
-        book.refresh(snap,pins);
+        book.refresh(snap,pins,&art.skillCtx);
         if(search){
             const bool searchable=(tab==dex || tab==medals || tab==skills) && !selected;
             if(searchable && searchTab!=tab){
@@ -249,7 +250,21 @@ struct Controls {
                 names[a.species]=a.label;
             }
         } else if(tab==goals){
-            for(auto& [id,n]:pins.counts)ids.push_back(id);
+            if(goalsMode==1){
+                ids.resize(pins.skills.size());
+                if(pins.skills.empty())previewSkill=-1;
+                else{
+                    int curIdx=0;
+                    if(previewSkill>=0 && previewSkill<int(art.talentOrder.size())){
+                        auto it=std::find(pins.skills.begin(),pins.skills.end(),art.talentOrder[previewSkill]);
+                        if(it!=pins.skills.end())curIdx=int(it-pins.skills.begin());
+                    }
+                    auto it=std::find(art.talentOrder.begin(),art.talentOrder.end(),pins.skills[curIdx]);
+                    previewSkill=it!=art.talentOrder.end()?int(it-art.talentOrder.begin()):-1;
+                }
+            }else{
+                for(auto& [id,n]:pins.counts)ids.push_back(id);
+            }
         }
         page=std::clamp(page,0,std::max(0,(int(ids.size())-1)/perPage));
     }
@@ -321,10 +336,37 @@ struct Controls {
             return;
         }
         if(action==close){dismiss();return;}
-        if(action>=nearby && action<=settings){tab=action;page=0;cursor=-1;selected=0;filterOpen=false;hoverTrait.clear();hoverSkill=false;trail.clear();infoPage=0;infoMode=attributes;}
+        if(action>=nearby && action<=settings){tab=action;page=0;cursor=-1;selected=0;filterOpen=false;hoverTrait.clear();hoverSkill=false;trail.clear();infoPage=0;infoMode=attributes;if(action!=skills)bindMonster=0;}
         if(action==filter){filterOpen=!filterOpen;hoverTrait.clear();hoverSkill=false;cursor=-1;}
         if(action==toggleTree){treeView=!treeView;hoverTrait.clear();hoverSkill=false;cursor=-1;}
-        if(action==selectRouteTarget && id && book.entries.contains(id)){routeTarget=id;cursor=-1;}
+        if(action==selectRouteTarget && id && book.entries.contains(id)){routeTarget=id;routeSkillIdx=-1;cursor=-1;}
+        if(action==selectRouteSkill){routeSkillIdx=int(id);cursor=-1;}
+        if(action==goalsSubTab){goalsMode=int(id);page=0;cursor=-1;previewId=0;}
+        if(action==startBindSkill && id && book.entries.contains(id)){
+            bindMonster=id;tab=skills;page=0;cursor=-1;selected=0;filterOpen=false;hoverTrait.clear();hoverSkill=false;
+        }
+        if(action==finishBindSkill){
+            bindMonster=0;tab=goals;goalsMode=0;page=0;cursor=-1;
+        }
+        if(action==toggleSkillGoal && previewSkill>=0 && previewSkill<int(art.talentOrder.size())){
+            const auto& sname=art.talentOrder[previewSkill];
+            if(bindMonster)pins.toggleMonsterSkill(bindMonster,sname);
+            else pins.toggleSkill(sname);
+            book.dirty=true;
+            saveError=!pins.saveSkills(directory/L"skills.txt");
+        }
+        if(action==removeSkillGoal && id<pins.skills.size()){
+            pins.skills.erase(pins.skills.begin()+id);
+            book.dirty=true;
+            saveError=!pins.saveSkills(directory/L"skills.txt");
+            if(routeSkillIdx>=int(pins.allWantedSkills().size()))routeSkillIdx=-1;
+        }
+        if(action==viewSkillRoute && id<pins.skills.size()){
+            auto wanted=pins.allWantedSkills();
+            auto it=std::find(wanted.begin(),wanted.end(),pins.skills[id]);
+            routeSkillIdx=it!=wanted.end()?int(it-wanted.begin()):0;
+            treeView=true;tab=routes;page=0;cursor=-1;
+        }
         if(action==skillFilterBtn){skillFilter=(skillFilter+1)%3;page=0;cursor=-1;}
         if(action==searchSkillOwners && previewSkill>=0 && previewSkill<int(art.talentOrder.size())){
             std::wstring term=art.talentOrder[previewSkill];
@@ -367,7 +409,7 @@ struct Controls {
         if(action==prev)--page;
         if(action==next)++page;
         if(action>=inc && action<=remove && id){
-            if(action==remove)pins.counts.erase(id);
+            if(action==remove){pins.counts.erase(id);pins.monsterSkills.erase(id);}
             else if(action==dec)pins.edit(id,-1);
             else if(!pins.counts.contains(id)){
                 pins.counts[id]=std::clamp((frozen?frozen->lookup(id).owned.value_or(0):0)+1,1,999);
@@ -375,7 +417,7 @@ struct Controls {
             }else pins.edit(id,1);
             book.dirty=true;
             if(!pins.counts.contains(book.priority) && book.priority){book.priority=0;preferences();}
-            saveError=!pins.save(directory/L"targets.txt");
+            saveError=!pins.save(directory/L"targets.txt") || !pins.saveSkills(directory/L"skills.txt");
         } else if(action>=mode && action<=reset){
             bool resized=false;
             if(action==reset){opts={};resized=true;}
@@ -498,7 +540,7 @@ struct Controls {
         button({24,84,52,42},offline?L"牧场":L"附近",nearby,tab==nearby);
         button({78,84,54,42},L"图鉴",dex,tab==dex);
         button({134,84,54,42},L"技能",skills,tab==skills);
-        button({190,84,72,42},L"愿望 "+std::to_wstring(pins.counts.size()),goals,tab==goals);
+        button({190,84,72,42},L"愿望 "+std::to_wstring(pins.totalGoals()),goals,tab==goals);
         button({264,84,54,42},L"路线",routes,tab==routes);
         button({320,84,66,42},L"小徽章",medals,tab==medals);
         button({388,84,52,42},L"设置",settings,tab==settings);
@@ -560,7 +602,8 @@ struct Controls {
                 const auto& ti=art.talentInfo.at(tn);
                 if(rowFocus==tidx)pill(g,{23,y-8,420,60},0xff223248,0xff56708c);
                 bool hasEvo=!ti.evo.empty();
-                text(g,tn,32,y,290,16,white,true);
+                bool starred=bindMonster?pins.hasMonsterSkill(bindMonster,tn):pins.hasSkill(tn);
+                text(g,(starred?L"★ ":L"")+tn,32,y,290,16,starred?gold:white,true);
                 text(g,hasEvo?ti.evo:(ti.summary.empty()?L"暂无说明":ti.summary),32,y+25,310,13,hasEvo?gold:soft);
                 if(!ti.owners.empty()){
                     text(g,std::to_wstring(ti.owners.size())+L" 只自带",354,y+12,82,13,mint,true);
@@ -573,9 +616,10 @@ struct Controls {
             static const wchar_t* filters[]={L"全部",L"未收集",L"持有",L"缺料",L"未知"};
             static const wchar_t* prefs[]={L"均衡",L"少配种",L"少招募",L"优先驯服"};
             if(tab==routes){
+                bool hasAnyGoal=!pins.counts.empty() || !pins.allWantedSkills().empty();
                 button({24,138,135,34},std::wstring(L"偏好 · ")+prefs[book.preference]+L"  ›",prefer,false);
-                if(!pins.counts.empty())button({354,138,84,34},treeView?L"看资料":L"配种树",toggleTree,treeView);
-                text(g,book.nextAction.empty()?L"按库存估算，等级和血统请在游戏确认":L"下一步   "+book.nextAction,168,145,pins.counts.empty()?270:180,13,book.nextAction.empty()?soft:gold,true);
+                if(hasAnyGoal)button({354,138,84,34},treeView?L"看资料":L"合成树",toggleTree,treeView);
+                text(g,book.nextAction.empty()?L"按库存估算，等级和血统请在游戏确认":L"下一步   "+book.nextAction,168,145,hasAnyGoal?180:270,13,book.nextAction.empty()?soft:gold,true);
             }else if(selected){
                 button({24,138,65,34},L"返回",detail);
                 text(g,book.name(selected),98,143,217,16,white,true);
@@ -603,21 +647,22 @@ struct Controls {
                 if(tab==routes){
                     auto& line=book.lines[index];
                     bool link=book.links.contains(index);
-                    bool isGoal=line.starts_with(L"目标") || line.starts_with(L"优先");
-                    if(isGoal)pill(g,{23,y-6,420,56},0xff1b2b40,0xff3b5878);
-                    auto color=isGoal || line.starts_with(L"数量齐")?mint:
-                        line.starts_with(L"去驯服") || line.starts_with(L"需") || line.starts_with(L"待核")?gold:white;
+                    bool isGoal=line.starts_with(L"目标") || line.starts_with(L"优先") || line.starts_with(L"技能目标");
+                    if(isGoal)pill(g,{23,y-6,420,56},line.starts_with(L"技能目标")?0xff183238:0xff1b2b40,line.starts_with(L"技能目标")?0xff3c7a78:0xff3b5878);
+                    auto color=isGoal || line.starts_with(L"数量齐") || line.starts_with(L"已有技能怪")?mint:
+                        line.starts_with(L"去驯服") || line.starts_with(L"需") || line.starts_with(L"待核") || line.starts_with(L"技能素材")?gold:white;
                     auto arrow=line.find(L" → ");
                     if(arrow!=std::wstring::npos){
                         auto step=line.find(L".  ");
                         auto start=step==std::wstring::npos?size_t(0):step+3;
                         text(g,line.substr(0,start)+line.substr(arrow+3),26,y,412,15,color,true);
                         auto ingredients=line.substr(start,arrow-start);
-                        text(g,ingredients,26,y+24,412,ingredients.size()>28?12:14,soft);
+                        if(book.tips.contains(index))ingredients+=L"  ·  "+book.tips.at(index);
+                        text(g,ingredients,26,y+24,412,ingredients.size()>28?12:14,book.tips.contains(index)?mint:soft);
                     }else{
                         size_t split=link?21:27;
                         text(g,line.substr(0,split),26,y+3,link?321:412,14,color,true);
-                        if(book.tips.contains(index))text(g,book.tips.at(index),26,y+25,321,13,soft);
+                        if(book.tips.contains(index))text(g,book.tips.at(index),26,y+25,321,13,book.tips.at(index).find(L"顺路")!=std::wstring::npos || book.tips.at(index).find(L"配招")!=std::wstring::npos?mint:soft);
                         else if(line.size()>split)text(g,line.substr(split),26,y+24,link?321:412,14,color);
                     }
                     if(link){
@@ -687,41 +732,80 @@ struct Controls {
             button({26,516,114,34},L"恢复默认",reset);
             text(g,L"可拖动窗口右下角缩放面板",154,522,290,14,soft);
         }else{
-            text(g,offline?(tab==nearby?L"上次同步时持有的物种   ·   仅显示已确认数量":L"调整愿望数量   ·   进入原野后重新核对库存"):(tab==nearby?L"打开时的原野快照   ·   添加即多收集 1 只":L"调整目标数量，返回原野后自动同步库存"),25,147,420,14,soft);
+            if(tab==goals){
+                button({24,138,128,34},L"怪物目标 "+std::to_wstring(pins.counts.size()),goalsSubTab,goalsMode==0,0);
+                button({160,138,128,34},L"技能目标 "+std::to_wstring(pins.skills.size()),goalsSubTab,goalsMode==1,1);
+                text(g,goalsMode==0?L"点「配招」绑定技能":L"点击「查路线」展开技能树",298,146,144,12,soft);
+            }else{
+                text(g,offline?L"上次同步时持有的物种   ·   仅显示已确认数量":L"打开时的原野快照   ·   添加即多收集 1 只",25,147,420,14,soft);
+            }
             if(ids.empty()){
-                text(g,tab==nearby?(offline?L"暂无持有记录":L"附近没有可显示的怪物"):L"还没有置顶目标",60,259,370,19,white,true);
-                text(g,tab==nearby?(offline?L"连接助手并进入原野后会自动同步。":L"返回原野靠近怪物后，再打开面板。"):L"在「图鉴」中点愿望即可开始追踪。",60,303,380,15,soft);
+                text(g,tab==nearby?(offline?L"暂无持有记录":L"附近没有可显示的怪物"):(goalsMode==1?L"还没有技能愿望":L"还没有怪物愿望"),60,259,370,19,white,true);
+                text(g,tab==nearby?(offline?L"连接助手并进入原野后会自动同步。":L"返回原野靠近怪物后，再打开面板。"):(goalsMode==1?L"在「技能」页中点「＋ 愿望」即可追踪技能合成。":L"在「图鉴」中点愿望即可开始追踪。"),60,303,380,15,soft);
             }
-            Species listFocus=0;
-            if(page*perPage<int(ids.size())){
-                int end=std::min(int(ids.size()),page*perPage+perPage);
-                for(int j=page*perPage;j<end;++j)if(ids[j]==previewId){listFocus=previewId;break;}
-                if(!listFocus)listFocus=ids[page*perPage];
-            }
-            for(int i=0;i<perPage && page*perPage+i<int(ids.size());++i){
-                auto id=ids[page*perPage+i];int y=196+66*i;
-                auto stock=frozen?frozen->lookup(id):Stock{};
-                auto name=book.entries.contains(id)?book.name(id):names.contains(id)?wide(names.at(id)):pins.labels.contains(id)?wide(pins.labels.at(id)):L"#"+std::to_wstring(id);
-                int n=pins.counts.contains(id)?pins.counts.at(id):0;
-                bool portrait=book.entries.contains(id);
-                if(portrait){
-                    if(listFocus==id)pill(g,{23,y-8,420,60},0xff223248,0xff56708c);
-                    art.icon(g,id,32,y,43);
+            if(tab==goals && goalsMode==1){
+                for(int i=0;i<perPage && page*perPage+i<int(pins.skills.size());++i){
+                    int sidx=page*perPage+i,y=196+66*i;
+                    const auto& tn=pins.skills[sidx];
+                    bool hasInfo=art.talentInfo.contains(tn);
+                    bool focused=previewSkill>=0 && previewSkill<int(art.talentOrder.size()) && art.talentOrder[previewSkill]==tn;
+                    if(focused)pill(g,{23,y-8,420,60},0xff223248,0xff56708c);
+                    text(g,tn,32,y,252,16,gold,true);
+                    std::wstring sub=hasInfo && !art.talentInfo.at(tn).evo.empty()?art.talentInfo.at(tn).evo:(hasInfo?art.talentInfo.at(tn).summary:L"技能目标");
+                    text(g,sub,32,y+25,252,13,soft);
+                    button({292,y+5,74,33},L"查路线",viewSkillRoute,false,Species(sidx));
+                    button({372,y+5,64,33},L"移除",removeSkillGoal,false,Species(sidx));
                 }
-                int left=portrait?82:26;
-                int room=(tab==goals?175:n?242:335)-left;
-                text(g,name,left,y,room,name.size()*16>size_t(room)?13:16,white,true);
-                if(tab==goals)button({176,y-2,62,28},book.priority==id?L"已优先":L"优先",prioritize,book.priority==id,id);
-                auto desc=stock.owned?L"持有 "+std::to_wstring(*stock.owned):L"库存未知";
-                if(stock.record==Record::unseen || stock.record==Record::seen)desc+=L"   ·   未收集";
-                if(n && tab!=goals && desc.find(L"未收集")==std::wstring::npos)desc+=L"   ·   目标 "+std::to_wstring(n);
-                text(g,desc,left,y+27,n?242-left:335-left,13,n?gold:soft);
-                if(!n)button({338,y+5,99,33},L"＋ 添加",inc,false,id);
-                else{
-                    button({245,y+5,34,33},L"−",dec,false,id);
-                    text(g,std::to_wstring(n),288,y+11,41,15,white,true);
-                    button({327,y+5,34,33},L"＋",inc,false,id);
-                    button({370,y+5,67,33},L"移除",remove,false,id);
+            }else{
+                Species listFocus=0;
+                if(page*perPage<int(ids.size())){
+                    int end=std::min(int(ids.size()),page*perPage+perPage);
+                    for(int j=page*perPage;j<end;++j)if(ids[j]==previewId){listFocus=previewId;break;}
+                    if(!listFocus)listFocus=ids[page*perPage];
+                }
+                for(int i=0;i<perPage && page*perPage+i<int(ids.size());++i){
+                    auto id=ids[page*perPage+i];int y=196+66*i;
+                    auto stock=frozen?frozen->lookup(id):Stock{};
+                    auto name=book.entries.contains(id)?book.name(id):names.contains(id)?wide(names.at(id)):pins.labels.contains(id)?wide(pins.labels.at(id)):L"#"+std::to_wstring(id);
+                    int n=pins.counts.contains(id)?pins.counts.at(id):0;
+                    bool portrait=book.entries.contains(id);
+                    if(portrait){
+                        if(listFocus==id)pill(g,{23,y-8,420,60},0xff223248,0xff56708c);
+                        art.icon(g,id,32,y,43);
+                    }
+                    int left=portrait?82:26;
+                    if(tab==goals){
+                        int bcnt=pins.monsterSkills.contains(id)?int(pins.monsterSkills.at(id).size()):0;
+                        int room=180-left;
+                        text(g,name,left,y-1,room,name.size()*15>size_t(room)?13:15,white,true);
+                        button({184,y-3,46,26},book.priority==id?L"优先✓":L"优先",prioritize,book.priority==id,id);
+                        button({234,y-3,58,26},bcnt?L"配招"+std::to_wstring(bcnt):L"配招",startBindSkill,bcnt>0,id);
+                        button({296,y-3,26,26},L"−",dec,false,id);
+                        text(g,std::to_wstring(n),323,y,25,14,white,true);
+                        button({349,y-3,26,26},L"＋",inc,false,id);
+                        button({380,y-3,56,26},L"移除",remove,false,id);
+                        auto desc=stock.owned?L"持有 "+std::to_wstring(*stock.owned):L"库存未知";
+                        if(bcnt){
+                            desc+=L"  ·  配招：";
+                            const auto& bl=pins.monsterSkills.at(id);
+                            for(size_t k=0;k<bl.size();++k)desc+=(k?L" / ":L"")+bl[k];
+                        }else if(stock.record==Record::unseen || stock.record==Record::seen)desc+=L"   ·   未收集";
+                        text(g,desc,left,y+27,436-left,12,bcnt?mint:gold);
+                    }else{
+                        int room=(n?242:335)-left;
+                        text(g,name,left,y,room,name.size()*16>size_t(room)?13:16,white,true);
+                        auto desc=stock.owned?L"持有 "+std::to_wstring(*stock.owned):L"库存未知";
+                        if(stock.record==Record::unseen || stock.record==Record::seen)desc+=L"   ·   未收集";
+                        if(n && desc.find(L"未收集")==std::wstring::npos)desc+=L"   ·   目标 "+std::to_wstring(n);
+                        text(g,desc,left,y+27,n?242-left:335-left,13,n?gold:soft);
+                        if(!n)button({338,y+5,99,33},L"＋ 添加",inc,false,id);
+                        else{
+                            button({245,y+5,34,33},L"−",dec,false,id);
+                            text(g,std::to_wstring(n),288,y+11,41,15,white,true);
+                            button({327,y+5,34,33},L"＋",inc,false,id);
+                            button({370,y+5,67,33},L"移除",remove,false,id);
+                        }
+                    }
                 }
             }
         }
@@ -734,41 +818,53 @@ struct Controls {
                 auto link=book.links.lower_bound(size_t(page*perPage));
                 showId=(link==book.links.end()?book.links.begin():link)->second;
             }
-            if(tab==skills){
+            if(tab==skills || (tab==goals && goalsMode==1)){
                 Profiles::backdrop(g,0xff265359);
+                if(bindMonster && book.entries.contains(bindMonster)){
+                    int bcnt=pins.monsterSkills.contains(bindMonster)?int(pins.monsterSkills.at(bindMonster).size()):0;
+                    pill(g,{474,90,346,32},0xff1b3340,mint);
+                    text(g,L"为 "+book.name(bindMonster)+L" 配招 ("+std::to_wstring(bcnt)+L"/3)",484,97,258,13,mint,true);
+                    button({748,93,66,26},L"完成",finishBindSkill,true);
+                }
                 if(previewSkill>=0 && previewSkill<int(art.talentOrder.size())){
                     const auto& tn=art.talentOrder[previewSkill];
                     const auto& ti=art.talentInfo.at(tn);
-                    text(g,ti.owners.empty()?L"合成 / 进化技能":L"固有技能   ·   "+std::to_wstring(ti.owners.size())+L" 种怪物自带",480,98,330,13,ti.owners.empty()?gold:mint,true);
-                    text(g,tn,480,122,330,tn.size()>10?18:22,white,true);
-                    text(g,L"习得招式与能力加成",480,170,220,14,skyBlue,true);
+                    int yoff=bindMonster?34:0;
+                    text(g,ti.owners.empty()?L"合成 / 进化技能":L"固有技能   ·   "+std::to_wstring(ti.owners.size())+L" 种怪物自带",480,98+yoff,225,13,ti.owners.empty()?gold:mint,true);
+                    if(tab==skills){
+                        bool pinned=bindMonster?pins.hasMonsterSkill(bindMonster,tn):pins.hasSkill(tn);
+                        std::wstring btnText=bindMonster?(pinned?L"已绑定 ✓":L"＋ 绑定"):(pinned?L"已加愿望":L"＋ 愿望");
+                        button({712,94+yoff,104,32},btnText,toggleSkillGoal,pinned);
+                    }
+                    text(g,tn,480,122+yoff,225,tn.size()>10?17:21,white,true);
+                    text(g,L"习得招式与能力加成",480,164+yoff,220,14,skyBlue,true);
                     {
                         Font f(L"Microsoft YaHei",13.f,FontStyleRegular,UnitPixel);
                         SolidBrush brush{Color(white)};
                         StringFormat fmt;fmt.SetTrimming(StringTrimmingEllipsisCharacter);
                         std::wstring sum=ti.summary.empty()?L"暂无招式说明。":ti.summary;
-                        g.DrawString(sum.c_str(),-1,&f,RectF(480.f,196.f,334.f,94.f),&fmt,&brush);
+                        g.DrawString(sum.c_str(),-1,&f,RectF(480.f,REAL(188+yoff),334.f,REAL(94-yoff/2)),&fmt,&brush);
                     }
-                    rule(g,480,296,334);
-                    text(g,L"技能合成与进化路线",480,308,220,14,gold,true);
+                    rule(g,480,290+yoff/2,334);
+                    text(g,L"技能合成与进化路线",480,302+yoff/2,220,14,gold,true);
                     {
                         Font f(L"Microsoft YaHei",13.f,ti.evo.empty()?FontStyleRegular:FontStyleBold,UnitPixel);
                         SolidBrush brush{Color(ti.evo.empty()?soft:gold)};
                         StringFormat fmt;fmt.SetTrimming(StringTrimmingEllipsisCharacter);
                         std::wstring evo=ti.evo.empty()?L"基础技能，暂无上位进化或合成配方。":ti.evo;
-                        g.DrawString(evo.c_str(),-1,&f,RectF(480.f,334.f,334.f,76.f),&fmt,&brush);
+                        g.DrawString(evo.c_str(),-1,&f,RectF(480.f,REAL(328+yoff/2),334.f,76.f),&fmt,&brush);
                     }
-                    rule(g,480,418,334);
-                    text(g,L"自带该技能的怪物",480,430,200,14,mint,true);
+                    rule(g,480,414,334);
+                    text(g,L"自带该技能的怪物",480,426,200,14,mint,true);
                     if(ti.owners.empty()){
-                        text(g,L"无怪物原生自带，需通过上方条件进化或合成获得。",480,460,334,13,soft);
+                        text(g,L"无怪物原生自带，需通过上方条件进化或合成获得。",480,456,334,13,soft);
                     }else{
                         int nshow=std::min(int(ti.owners.size()),4);
                         for(int i=0;i<nshow;++i){
                             Species oid=ti.owners[i];
-                            button({480+(i%2)*170,458+(i/2)*38,162,32},book.name(oid),jump,false,oid);
+                            button({480+(i%2)*170,454+(i/2)*38,162,32},book.name(oid),jump,false,oid);
                         }
-                        if(ti.owners.size()>4)button({668,426,146,26},L"查全部 "+std::to_wstring(ti.owners.size())+L" 只 ›",searchSkillOwners);
+                        if(ti.owners.size()>4)button({668,422,146,26},L"查全部 "+std::to_wstring(ti.owners.size())+L" 只 ›",searchSkillOwners);
                     }
                 }else{
                     text(g,L"技能与合成库",480,113,240,20,white,true);
@@ -795,45 +891,35 @@ struct Controls {
                 }
                 button({480,504,116,34},L"清空筛选",clearDexFilter);
                 button({685,504,126,34},L"完成筛选",filter,true);
-            }else if(tab==routes && treeView && !pins.counts.empty()){
+            }else if(tab==routes && treeView && (!pins.counts.empty() || !pins.allWantedSkills().empty())){
                 Profiles::backdrop(g,0xff274863);
                 std::vector<Species> targets;
                 for(auto& [pid,_]:pins.counts)if(book.entries.contains(pid))targets.push_back(pid);
+                auto skillTargets=pins.allWantedSkills();
+                if(targets.empty() && !skillTargets.empty() && routeSkillIdx<0)routeSkillIdx=0;
+                if(routeSkillIdx>=int(skillTargets.size()))routeSkillIdx=skillTargets.empty()?-1:0;
                 Species rootId=0;
-                if(routeTarget && std::find(targets.begin(),targets.end(),routeTarget)!=targets.end())rootId=routeTarget;
-                else if(book.priority && std::find(targets.begin(),targets.end(),book.priority)!=targets.end())rootId=book.priority;
-                else if(!targets.empty())rootId=targets.front();
-                text(g,L"配种树预览",480,96,150,20,white,true);
-                if(targets.size()>1){
-                    int shown=std::min(int(targets.size()),3);
-                    int bw=330/shown;
-                    for(int i=0;i<shown;++i)
-                        button({480+i*bw,128,bw-6,28},book.name(targets[i]),selectRouteTarget,targets[i]==rootId,targets[i]);
+                if(routeSkillIdx<0){
+                    if(routeTarget && std::find(targets.begin(),targets.end(),routeTarget)!=targets.end())rootId=routeTarget;
+                    else if(book.priority && std::find(targets.begin(),targets.end(),book.priority)!=targets.end())rootId=book.priority;
+                    else if(!targets.empty())rootId=targets.front();
+                }
+                bool showSkillTree=routeSkillIdx>=0 && routeSkillIdx<int(skillTargets.size());
+                text(g,showSkillTree?L"技能合成树":L"配种树预览",480,96,150,20,white,true);
+                struct PillItem { bool isSkill; Species id; int sidx; std::wstring label; };
+                std::vector<PillItem> pills;
+                for(auto pid:targets)if(pills.size()<3)pills.push_back({false,pid,-1,book.name(pid)});
+                for(int k=0;k<int(skillTargets.size()) && pills.size()<4;++k)pills.push_back({true,0,k,skillTargets[k]});
+                if(pills.size()>1){
+                    int bw=336/int(pills.size());
+                    for(int i=0;i<int(pills.size());++i){
+                        auto& p=pills[i];
+                        bool on=p.isSkill?(showSkillTree && routeSkillIdx==p.sidx):(!showSkillTree && p.id==rootId);
+                        button({480+i*bw,128,bw-4,28},p.label,p.isSkill?selectRouteSkill:selectRouteTarget,on,p.isSkill?Species(p.sidx):p.id);
+                    }
                 }else{
                     text(g,L"点击任意节点查看配方与获取地点",480,128,320,13,soft);
                 }
-                auto pickRec=[&](Species id)->const Recipe*{
-                    if(!book.entries.contains(id))return nullptr;
-                    auto& recs=book.entries.at(id).recipes;
-                    if(recs.empty())return nullptr;
-                    size_t idx=book.chosen.contains(id)?book.chosen.at(id):0;
-                    return &recs[std::min(idx,recs.size()-1)];
-                };
-                auto nodeColor=[&](Species id)->DWORD{
-                    if(!id)return skyBlue;
-                    auto st=frozen?frozen->lookup(id):Stock{};
-                    if(st.owned.value_or(0)>0)return mint;
-                    if(st.record==Record::unseen || st.record==Record::seen)return lilac;
-                    return gold;
-                };
-                auto drawNode=[&](Box nb,const std::wstring& label,Species id){
-                    DWORD col=nodeColor(id);
-                    bool over=int(hits.size())==hover;
-                    if(id)hits.push_back({nb,jump,id});
-                    pill(g,nb,over?0xff2e425c:0xff162133,over?white:col);
-                    SolidBrush dot{Color(col)};g.FillEllipse(&dot,nb.x+8,nb.y+nb.h/2-3,6,6);
-                    text(g,label,nb.x+18,nb.y+(nb.h-14)/2-1,nb.w-22,nb.w<95?11:13,white,id==rootId);
-                };
                 auto connect=[&](int x1,int y1,int x2,int y2){
                     Pen lp{Color(0xff4f6a8a),1.4f};
                     int my=(y1+y2)/2;
@@ -841,59 +927,141 @@ struct Controls {
                     g.DrawLine(&lp,x1,my,x2,my);
                     g.DrawLine(&lp,x2,my,x2,y2);
                 };
-                if(rootId){
-                    Box rbox{556,166,180,36};
-                    drawNode(rbox,book.name(rootId),rootId);
-                    if(const Recipe* r0=pickRec(rootId)){
-                        struct Child { Species id; std::wstring label; };
-                        std::vector<Child> l1;
-                        if(!r0->parents.empty()){
-                            for(auto p:r0->parents)l1.push_back({p,book.name(p)});
-                        }else{
-                            if(!r0->a.empty())l1.push_back({0,Book::family(r0->a)});
-                            if(!r0->b.empty())l1.push_back({0,Book::family(r0->b)});
-                            else if(!r0->rank.empty())l1.push_back({0,wide(r0->rank)+L" 级任意"});
+                if(showSkillTree){
+                    const auto& rootSkill=skillTargets[routeSkillIdx];
+                    Snapshot empty{};const auto& snap=frozen?*frozen:empty;
+                    auto drawSkillNode=[&](Box nb,const std::wstring& sname,bool isRoot){
+                        Species owner=0;bool owned=false;bool hasSub=false;
+                        if(art.skillCtx.talents.contains(sname)){
+                            const auto& nd=art.skillCtx.talents.at(sname);
+                            hasSub=!nd.inputs.empty();
+                            owner=book.bestSkillOwner(nd.owners,snap);
+                            owned=owner && snap.lookup(owner).owned.value_or(0)>0;
                         }
-                        if(l1.size()==4){
-                            for(int i=0;i<4;++i){
-                                Box nb{470+i*90,254,84,34};
-                                connect(646,202,nb.x+nb.w/2,nb.y);
-                                drawNode(nb,l1[i].label,l1[i].id);
+                        DWORD col=owned?mint:hasSub?skyBlue:gold;
+                        bool over=int(hits.size())==hover;
+                        if(owner)hits.push_back({nb,jump,owner});
+                        pill(g,nb,over?0xff2e425c:0xff162133,over?white:col);
+                        SolidBrush dot{Color(col)};g.FillEllipse(&dot,nb.x+8,nb.y+nb.h/2-3,6,6);
+                        text(g,sname,nb.x+18,nb.y+(nb.h-14)/2-1,nb.w-22,nb.w<95?11:13,white,isRoot);
+                        if(!hasSub && owner){
+                            text(g,L"怪:"+book.name(owner),nb.x+4,nb.y+nb.h+3,nb.w-4,11,owned?mint:gold);
+                        }
+                    };
+                    Box rbox{546,166,200,36};
+                    drawSkillNode(rbox,rootSkill,true);
+                    if(art.skillCtx.talents.contains(rootSkill)){
+                        const auto& n0=art.skillCtx.talents.at(rootSkill);
+                        if(!n0.requirement.empty())text(g,n0.requirement,480,210,334,12,gold);
+                        int cnt=std::min(int(n0.inputs.size()),2);
+                        for(int i=0;i<cnt;++i){
+                            Box nb{cnt==1?556:(474+i*182),254,164,34};
+                            connect(646,202,nb.x+nb.w/2,nb.y);
+                            drawSkillNode(nb,n0.inputs[i],false);
+                            if(art.skillCtx.talents.contains(n0.inputs[i])){
+                                const auto& n1=art.skillCtx.talents.at(n0.inputs[i]);
+                                int c2=std::min(int(n1.inputs.size()),2);
+                                for(int j=0;j<c2;++j){
+                                    Box sb{c2==1?(nb.x+12):(nb.x+j*84),346,c2==1?140:80,32};
+                                    connect(nb.x+nb.w/2,nb.y+nb.h,sb.x+sb.w/2,sb.y);
+                                    drawSkillNode(sb,n1.inputs[j],false);
+                                }
                             }
-                            text(g,L"四祖特殊配种：四只祖辈两两组合后再合出目标",480,322,340,13,gold);
-                        }else if(!l1.empty()){
-                            int cnt=int(l1.size());
-                            for(int i=0;i<cnt && i<2;++i){
-                                Box nb{cnt==1?556:(474+i*182),254,164,34};
-                                connect(646,202,nb.x+nb.w/2,nb.y);
-                                drawNode(nb,l1[i].label,l1[i].id);
-                                bool needChild=l1[i].id && (!frozen || frozen->lookup(l1[i].id).owned.value_or(0)<=0);
-                                if(needChild){
-                                    if(const Recipe* r1=pickRec(l1[i].id)){
-                                        std::vector<Child> l2;
-                                        if(!r1->parents.empty()){
-                                            for(auto p:r1->parents)if(l2.size()<2)l2.push_back({p,book.name(p)});
-                                        }else{
-                                            if(!r1->a.empty())l2.push_back({0,Book::family(r1->a)});
-                                            if(!r1->b.empty())l2.push_back({0,Book::family(r1->b)});
-                                        }
-                                        for(int j=0;j<int(l2.size());++j){
-                                            Box sb{nb.x+j*84,346,80,32};
-                                            connect(nb.x+nb.w/2,nb.y+nb.h,sb.x+sb.w/2,sb.y);
-                                            drawNode(sb,l2[j].label,l2[j].id);
+                        }
+                        if(n0.inputs.size()>2)
+                            text(g,L"任选其二满 SP 合成（共 "+std::to_wstring(n0.inputs.size())+L" 种前置可选）",480,432,334,12,soft);
+                    }
+                    SolidBrush dm{Color(mint)},dg{Color(gold)},ds{Color(skyBlue)};
+                    g.FillEllipse(&dm,480,523,7,7);text(g,L"已持有素材怪",492,518,86,12,soft);
+                    g.FillEllipse(&dg,586,523,7,7);text(g,L"待抓素材怪",598,518,74,12,soft);
+                    g.FillEllipse(&ds,680,523,7,7);text(g,L"需先合成",692,518,64,12,soft);
+                }else{
+                    auto pickRec=[&](Species id)->const Recipe*{
+                        if(!book.entries.contains(id))return nullptr;
+                        auto& recs=book.entries.at(id).recipes;
+                        if(recs.empty())return nullptr;
+                        size_t idx=book.chosen.contains(id)?book.chosen.at(id):0;
+                        return &recs[std::min(idx,recs.size()-1)];
+                    };
+                    auto nodeColor=[&](Species id)->DWORD{
+                        if(!id)return skyBlue;
+                        auto st=frozen?frozen->lookup(id):Stock{};
+                        if(st.owned.value_or(0)>0)return mint;
+                        if(st.record==Record::unseen || st.record==Record::seen)return lilac;
+                        return gold;
+                    };
+                    auto drawNode=[&](Box nb,const std::wstring& label,Species id,const std::wstring& note={}){
+                        DWORD col=nodeColor(id);
+                        bool over=int(hits.size())==hover;
+                        if(id)hits.push_back({nb,jump,id});
+                        pill(g,nb,over?0xff2e425c:0xff162133,over?white:col);
+                        SolidBrush dot{Color(col)};g.FillEllipse(&dot,nb.x+8,nb.y+nb.h/2-3,6,6);
+                        text(g,label,nb.x+18,nb.y+(nb.h-14)/2-1,nb.w-22,nb.w<95?11:13,white,id==rootId);
+                        std::wstring syn=note;
+                        if(syn.empty() && id && book.synergyNotes.contains(id))syn=L"★ "+book.synergyNotes.at(id);
+                        if(!syn.empty())text(g,syn,nb.x+2,nb.y+nb.h+2,nb.w+8,11,mint);
+                    };
+                    if(rootId){
+                        Box rbox{556,166,180,36};
+                        drawNode(rbox,book.name(rootId),rootId);
+                        if(const Recipe* r0=pickRec(rootId)){
+                            struct Child { Species id; std::wstring label,note; };
+                            auto makeFam=[&](const std::string& f)->Child{
+                                if(book.familySkillPick.contains(f)){
+                                    auto [rid,rsk]=book.familySkillPick.at(f);
+                                    return {rid,Book::family(f)+L"·"+book.name(rid),L"推:"+rsk};
+                                }
+                                return {0,Book::family(f),L""};
+                            };
+                            std::vector<Child> l1;
+                            if(!r0->parents.empty()){
+                                for(auto p:r0->parents)l1.push_back({p,book.name(p),L""});
+                            }else{
+                                if(!r0->a.empty())l1.push_back(makeFam(r0->a));
+                                if(!r0->b.empty())l1.push_back(makeFam(r0->b));
+                                else if(!r0->rank.empty())l1.push_back({0,wide(r0->rank)+L" 级任意",L""});
+                            }
+                            if(l1.size()==4){
+                                for(int i=0;i<4;++i){
+                                    Box nb{470+i*90,254,84,34};
+                                    connect(646,202,nb.x+nb.w/2,nb.y);
+                                    drawNode(nb,l1[i].label,l1[i].id,l1[i].note);
+                                }
+                                text(g,L"四祖特殊配种：四只祖辈两两组合后再合出目标",480,322,340,13,gold);
+                            }else if(!l1.empty()){
+                                int cnt=int(l1.size());
+                                for(int i=0;i<cnt && i<2;++i){
+                                    Box nb{cnt==1?556:(474+i*182),254,164,34};
+                                    connect(646,202,nb.x+nb.w/2,nb.y);
+                                    drawNode(nb,l1[i].label,l1[i].id,l1[i].note);
+                                    bool needChild=l1[i].id && l1[i].note.empty() && (!frozen || frozen->lookup(l1[i].id).owned.value_or(0)<=0);
+                                    if(needChild){
+                                        if(const Recipe* r1=pickRec(l1[i].id)){
+                                            std::vector<Child> l2;
+                                            if(!r1->parents.empty()){
+                                                for(auto p:r1->parents)if(l2.size()<2)l2.push_back({p,book.name(p),L""});
+                                            }else{
+                                                if(!r1->a.empty())l2.push_back(makeFam(r1->a));
+                                                if(!r1->b.empty())l2.push_back(makeFam(r1->b));
+                                            }
+                                            for(int j=0;j<int(l2.size());++j){
+                                                Box sb{nb.x+j*84,346,80,32};
+                                                connect(nb.x+nb.w/2,nb.y+nb.h,sb.x+sb.w/2,sb.y);
+                                                drawNode(sb,l2[j].label,l2[j].id,l2[j].note);
+                                            }
                                         }
                                     }
                                 }
                             }
+                        }else{
+                            text(g,L"无配种配方，请直接捕捉或查看获取地点",480,235,330,14,soft);
                         }
-                    }else{
-                        text(g,L"无配种配方，请直接捕捉或查看获取地点",480,235,330,14,soft);
                     }
+                    SolidBrush dm{Color(mint)},dg{Color(gold)},ds{Color(skyBlue)};
+                    g.FillEllipse(&dm,480,523,7,7);text(g,L"已持有",492,518,52,12,soft);
+                    g.FillEllipse(&dg,552,523,7,7);text(g,L"待获取",564,518,52,12,soft);
+                    g.FillEllipse(&ds,624,523,7,7);text(g,L"系别通配",636,518,70,12,soft);
                 }
-                SolidBrush dm{Color(mint)},dg{Color(gold)},ds{Color(skyBlue)};
-                g.FillEllipse(&dm,480,523,7,7);text(g,L"已持有",492,518,52,12,soft);
-                g.FillEllipse(&dg,552,523,7,7);text(g,L"待获取",564,518,52,12,soft);
-                g.FillEllipse(&ds,624,523,7,7);text(g,L"系别通配",636,518,70,12,soft);
             }else if(tab==settings){
                 Profiles::backdrop(g);
                 text(g,L"原野预览",480,111,260,19,white,true);
@@ -1096,6 +1264,17 @@ struct Controls {
                 }
                 if(msg==WM_LBUTTONDOWN)return 0;
             }
+            if(c->tab==goals && c->goalsMode==1 && x>=24 && x<290 && y>=187 && y<517){
+                int index=c->page*perPage+(y-187)/66;
+                if(index<int(c->pins.skills.size())){
+                    auto it=std::find(c->art.talentOrder.begin(),c->art.talentOrder.end(),c->pins.skills[index]);
+                    if(it!=c->art.talentOrder.end()){
+                        int tidx=int(it-c->art.talentOrder.begin());
+                        if(c->previewSkill!=tidx){c->previewSkill=tidx;InvalidateRect(h,nullptr,FALSE);}
+                    }
+                }
+                if(msg==WM_LBUTTONDOWN)return 0;
+            }
             if(msg==WM_LBUTTONDOWN && c->tab==dex && !c->selected && x>=24 && x<271 && y>=187 && y<517){
                 if(c->filterOpen)c->filterOpen=false;
                 c->selectRow(c->page*perPage+(y-187)/66);
@@ -1157,7 +1336,7 @@ struct Controls {
         return CallWindowProcW(c->editProc,h,msg,w,l);
     }
     void init(std::filesystem::path root){
-        directory=root;pins.load(root/L"targets.txt");opts.load(root/L"display.ini");publishFlat();
+        directory=root;pins.load(root/L"targets.txt");pins.loadSkills(root/L"skills.txt");opts.load(root/L"display.ini");publishFlat();
         book.load(root.parent_path()/L"data");art.load(root.parent_path()/L"data");readMedals();
         for(auto& [id,e]:book.entries)names[id]=e.label;
         for(auto& [id,name]:pins.labels)if(id<Book::offset && pins.counts.contains(id) && book.byName.contains(name)){

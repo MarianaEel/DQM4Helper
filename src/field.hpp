@@ -17,7 +17,8 @@ struct Card {
     bool container=false;
     int plant=0; // 1=生命树之根, 2=生命树之花
     std::string rank;
-    bool highlighted() const { return container || plant || medal || candidate || uncollected || shortage.value_or(0) > 0; }
+    std::wstring skillTag;
+    bool highlighted() const { return container || plant || medal || candidate || uncollected || shortage.value_or(0) > 0 || !skillTag.empty(); }
 };
 // mode: 0 off, 1 confirmed medals only, 2 also show unverified searchable objects.
 // showPlants: show unwatered Tree of Life roots and flowers.

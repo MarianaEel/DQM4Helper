@@ -99,19 +99,20 @@ inline void paintCards(Graphics& g,const std::vector<Label>& labels) {
             detail=(c.owned?std::to_wstring(*c.owned):L"?")+L" / "+std::to_wstring(c.target);
             detail+=!c.shortage?L"  未知":need?L"  缺 "+std::to_wstring(*c.shortage):L"  已够";
         }else if(c.medal)detail=L"小徽章机会";
+        else if(!c.skillTag.empty())detail=L"技能 · "+c.skillTag;
         else if(c.candidate)detail=L"系别候选";
         else if(c.selected || c.unknown || c.detailed)
             detail=c.owned?L"持有 "+std::to_wstring(*c.owned):L"库存未知";
         if(c.detailed && !c.target && !c.unknown && c.actor.level)
             detail+=L"   Lv."+std::to_wstring(*c.actor.level);
-        if(c.unknown && !c.target && !c.candidate && !c.medal)detail=L"图鉴未知  "+detail;
+        if(c.unknown && !c.target && !c.candidate && !c.medal && c.skillTag.empty())detail=L"图鉴未知  "+detail;
         if(c.target>0 && c.owned){
             int w=b.w-24;
             rule(g,b.x+12,b.y+b.h-6,w,0xff445772);
             int done=int(double(std::min(c.target,*c.owned))*w/c.target);
             if(done>0)rule(g,b.x+12,b.y+b.h-6,done,need?gold:mint);
         }
-        text(g,detail,x,b.y+30,b.x+b.w-x-5,14,need || c.medal?gold:c.candidate?mint:soft,true);
+        text(g,detail,x,b.y+30,b.x+b.w-x-5,14,need || c.medal?gold:(!c.skillTag.empty() || c.candidate)?mint:soft,true);
     }
 }
 }

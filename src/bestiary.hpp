@@ -49,6 +49,7 @@ struct Profiles {
     std::map<Species,std::wstring> innateSkill;
     std::map<std::wstring,TalentInfo> talentInfo;
     std::vector<std::wstring> talentOrder;
+    SkillContext skillCtx;
     std::map<std::wstring,std::wstring> traitDesc;
     std::vector<std::pair<Box,std::wstring>> traitHits;
     Box skillHit{};
@@ -258,6 +259,64 @@ struct Profiles {
         }
         for(auto& [sid,sname]:innateSkill){
             if(auto it=talentInfo.find(sname);it!=talentInfo.end())it->second.owners.push_back(sid);
+        }
+        skillCtx={};
+        skillCtx.innate=innateSkill;
+        auto trim=[](std::wstring s){
+            while(!s.empty() && (s.front()==L' ' || s.front()==L'\t' || s.front()==L'\r'))s.erase(s.begin());
+            while(!s.empty() && (s.back()==L' ' || s.back()==L'\t' || s.back()==L'\r'))s.pop_back();
+            return s;
+        };
+        for(auto& [name,ti]:talentInfo){
+            SkillNode node;
+            node.name=name;
+            node.owners=ti.owners;
+            if(!ti.evo.empty()){
+                auto sep=ti.evo.find(L'|');
+                std::wstring part=trim(sep==std::wstring::npos?ti.evo:ti.evo.substr(0,sep));
+                if(part.starts_with(L"合成：")){
+                    std::wstring body=trim(part.substr(3));
+                    auto lp=body.find(L'（');
+                    if(lp!=std::wstring::npos){
+                        auto rp=body.find(L'）',lp+1);
+                        node.requirement=rp!=std::wstring::npos?body.substr(lp+1,rp-lp-1):body.substr(lp+1);
+                        body=trim(body.substr(0,lp));
+                    }
+                    node.kind=2;
+                    size_t pos=0;
+                    while(pos<body.size()){
+                        auto x=body.find(L" × ",pos);
+                        std::wstring item=trim(x==std::wstring::npos?body.substr(pos):body.substr(pos,x-pos));
+                        if(!item.empty())node.inputs.push_back(item);
+                        if(x==std::wstring::npos)break;
+                        pos=x+3;
+                    }
+                }else if(part.starts_with(L"来源：")){
+                    std::wstring body=trim(part.substr(3));
+                    if(body.find(L" / ")!=std::wstring::npos){
+                        node.kind=3;
+                        node.requirement=L"任选满SP";
+                        size_t pos=0;
+                        while(pos<body.size()){
+                            auto sl=body.find(L" / ",pos);
+                            std::wstring item=trim(sl==std::wstring::npos?body.substr(pos):body.substr(pos,sl-pos));
+                            if(!item.empty())node.inputs.push_back(item);
+                            if(sl==std::wstring::npos)break;
+                            pos=sl+3;
+                        }
+                    }else{
+                        node.kind=1;
+                        auto sp=body.find(L' ');
+                        if(sp!=std::wstring::npos){
+                            node.inputs.push_back(trim(body.substr(0,sp)));
+                            node.requirement=trim(body.substr(sp+1));
+                        }else if(!body.empty()){
+                            node.inputs.push_back(body);
+                        }
+                    }
+                }
+            }
+            skillCtx.talents[name]=std::move(node);
         }
         refreshCacheCount();
     }

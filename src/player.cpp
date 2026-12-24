@@ -235,12 +235,14 @@ int run(bool test,DWORD pid){
             const auto& opt=ui.opts;
             const float scale=std::clamp(float(rc.bottom)/1080.f,0.85f,1.75f)*(.8f+.2f*opt.size);
             int w=int(rc.right/scale),height=int(rc.bottom/scale);
-            ui.book.refresh(*s,ui.pins);
+            ui.book.refresh(*s,ui.pins,&ui.art.skillCtx);
             auto rows=field::Field(r).cards(ui.book.needs);
             for(auto& card:rows)if(ui.book.entries.contains(card.actor.species)){
                 auto& entry=ui.book.entries.at(card.actor.species);
                 card.rank=entry.rank;
                 card.medal=ui.notifyMedals && hud::medalCandidate(card.actor.species);
+                if(ui.book.skillSources.contains(card.actor.species))
+                    card.skillTag=ui.book.skillSources.at(card.actor.species);
                 auto& family=entry.family;
                 auto& needs=ui.book.plan.families;
                 if(needs.contains(family) && !card.target){

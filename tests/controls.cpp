@@ -283,6 +283,27 @@ int main(){
         c.book.checkAt=GetTickCount64()+10000;c.book.update(data);
         for(auto& [id,e]:c.book.entries)assert(data.data->lookup(id).owned==int(id%4));
         std::cout<<"580 simulated inventory translations OK\n";
+        {
+            assert(c.art.skillCtx.talents.contains(L"觉醒术士") && c.art.skillCtx.talents.at(L"觉醒术士").inputs.size()==2);
+            assert(c.art.skillCtx.talents.contains(L"攻击力提升４") && c.art.skillCtx.talents.at(L"攻击力提升４").kind==1);
+            assert(c.art.skillCtx.talents.contains(L"神圣暴雪ＳＰ") && c.art.skillCtx.talents.at(L"神圣暴雪ＳＰ").kind==3);
+            c.pins={};c.pins.counts[10004]=1;c.pins.labels[10004]=c.book.entries.at(10004).label;
+            assert(c.pins.toggleMonsterSkill(10004,L"攻击力提升４"));
+            assert(c.pins.toggleMonsterSkill(10004,L"觉醒术士"));
+            c.pins.toggleSkill(L"伟大咒文ＳＰ");
+            assert(c.pins.saveSkills(root/L"skills.txt"));
+            field::Pins reloaded;reloaded.counts[10004]=1;reloaded.loadSkills(root/L"skills.txt");
+            assert(reloaded.hasSkill(L"伟大咒文ＳＰ") && reloaded.hasMonsterSkill(10004,L"攻击力提升４") && reloaded.hasMonsterSkill(10004,L"觉醒术士"));
+            c.book.preference=0;c.book.dirty=true;c.book.refresh(sample,c.pins,&c.art.skillCtx);
+            assert(!c.book.skillSources.empty());
+            bool foundSkillLine=false;
+            for(auto& l:c.book.lines)if(l.find(L"技能目标")!=std::wstring::npos){foundSkillLine=true;break;}
+            assert(foundSkillLine);
+            c.goalsMode=0;c.act(Controls::goals);render(L"build/goals_build.png");
+            c.routeSkillIdx=0;c.treeView=true;c.act(Controls::routes);render(L"build/skill_tree.png");
+            std::filesystem::remove(root/L"skills.txt");
+            std::cout<<"Skill wishlist, monster builds, skill routes and skill tree OK\n";
+        }
         std::filesystem::remove(root/L"route.ini");
         std::cout<<"Chinese catalog, recipes, four ancestors, duplicate parents, allocation and replan OK\n";
         std::filesystem::remove(root/L"display.ini");std::filesystem::remove(root/L"targets.txt");std::filesystem::remove(root);
