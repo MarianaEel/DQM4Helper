@@ -35,7 +35,7 @@ struct Controls {
     static constexpr int width=856,height=616,perPage=5;
     enum {close=1,nearby,dex,goals,routes,medals,settings,prev,next,mode=10,size=20,alpha=30,side=40,list=50,display,flatWorldToggle,
           reset=60,filter,detail,prefer,prioritize,chooseRecipe,inspectRecipe,spotFilter,trackSpot,alert,inc=70,dec,remove,wikiToggle,bulkCache,attributes,habitats,uses,moreInfo,jump,findPlace,onlyPots,cycleContainers,togglePlants,focusMedals,
-          setStatus=100,setRank=110,setFamily=130,setSort=150,clearDexFilter=160,toggleTree=161};
+          setStatus=100,setRank=110,setFamily=130,setSort=150,clearDexFilter=160,toggleTree=161,selectRouteTarget=162};
     struct Hit {Box rect;int action;Species id;};
     std::vector<Hit> hits;
     std::filesystem::path directory;
@@ -147,7 +147,7 @@ struct Controls {
     bool filterOpen=false,treeView=true;
     std::wstring hoverTrait;
     int activeDexFilters() const { return (view!=0)+(rankFilter!=0)+(familyFilter!=0)+(sortMode!=0); }
-    Species selected=0;
+    Species selected=0,routeTarget=0;
     std::wstring query,spotQuery;
     int searchTab=0;
     bool restoringQuery=false;
@@ -299,6 +299,7 @@ struct Controls {
         if(action>=nearby && action<=settings){tab=action;page=0;cursor=-1;selected=0;filterOpen=false;hoverTrait.clear();trail.clear();infoPage=0;infoMode=attributes;}
         if(action==filter){filterOpen=!filterOpen;hoverTrait.clear();cursor=-1;}
         if(action==toggleTree){treeView=!treeView;hoverTrait.clear();cursor=-1;}
+        if(action==selectRouteTarget && id && book.entries.contains(id)){routeTarget=id;cursor=-1;}
         if(action>=setStatus && action<setStatus+5){view=action-setStatus;page=0;}
         if(action>=setRank && action<setRank+10){int r=action-setRank;rankFilter=(rankFilter==r && r!=0)?0:r;page=0;}
         if(action>=setFamily && action<setFamily+9){int f=action-setFamily;familyFilter=(familyFilter==f && f!=0)?0:f;page=0;}
@@ -420,7 +421,7 @@ struct Controls {
             const bool mainTab=action>=nearby && action<=settings;
             const bool infoTab=action>=attributes && action<=uses;
             const bool quiet=action==detail || action==inspectRecipe || action==jump || action==findPlace || action==prev || action==next;
-            const bool wish=action==inc && ((tab==dex && !selected) || (tab==nearby && !pins.counts.contains(id)));
+            const bool wish=(action==inc || (action==remove && tab==dex && !selected)) && ((tab==dex && !selected) || (tab==nearby && !pins.counts.contains(id)));
             const bool pinned=wish && pins.counts.contains(id);
             DWORD ink=on?gold:over?white:soft;
             if(mainTab){
@@ -518,7 +519,8 @@ struct Controls {
             }else if(selected){
                 button({24,138,65,34},L"返回",detail);
                 text(g,book.name(selected),98,143,217,16,white,true);
-                button({324,138,114,34},pins.counts.contains(selected)?L"★ 目标 +1":L"＋ 加入愿望",inc,pins.counts.contains(selected),selected);
+                bool pinned=pins.counts.contains(selected);
+                button({324,138,114,34},pinned?L"取消愿望":L"＋ 加入愿望",pinned?remove:inc,pinned,selected);
             }else{
                 if(!search)text(g,L"名字、地点、特性  空格组合",60,146,207,14,soft);
                 int nf=activeDexFilters();
@@ -541,7 +543,9 @@ struct Controls {
                 if(tab==routes){
                     auto& line=book.lines[index];
                     bool link=book.links.contains(index);
-                    auto color=line.starts_with(L"目标") || line.starts_with(L"优先") || line.starts_with(L"数量齐")?mint:
+                    bool isGoal=line.starts_with(L"目标") || line.starts_with(L"优先");
+                    if(isGoal)pill(g,{23,y-6,420,56},0xff1b2b40,0xff3b5878);
+                    auto color=isGoal || line.starts_with(L"数量齐")?mint:
                         line.starts_with(L"去驯服") || line.starts_with(L"需") || line.starts_with(L"待核")?gold:white;
                     auto arrow=line.find(L" → ");
                     if(arrow!=std::wstring::npos){
@@ -588,7 +592,8 @@ struct Controls {
                     text(g,wide(e.label),91,y,183,16,white,true);
                     text(g,wide(e.rank)+L"   "+Book::family(e.family)+L"   ·   "+state,91,y+25,181,13,st.owned?mint:soft);
                     button({274,y+4,74,34},e.recipes.empty()?L"来源":L"配方 "+std::to_wstring(e.recipes.size()),detail,false,id);
-                    button({354,y+4,84,34},pins.counts.contains(id)?L"★  +1":L"＋ 愿望",inc,true,id);
+                    bool pinned=pins.counts.contains(id);
+                    button({354,y+4,84,34},pinned?L"已加愿望":L"＋ 愿望",pinned?remove:inc,pinned,id);
                 }
             }
         }else if(tab==settings){
@@ -692,10 +697,21 @@ struct Controls {
                 button({685,504,126,34},L"完成筛选",filter,true);
             }else if(tab==routes && treeView && !pins.counts.empty()){
                 Profiles::backdrop(g,0xff274863);
-                Species rootId=(book.priority && book.entries.contains(book.priority))?book.priority:0;
-                if(!rootId)for(auto& [pid,_]:pins.counts)if(book.entries.contains(pid)){rootId=pid;break;}
-                text(g,L"配种树预览",480,100,180,20,white,true);
-                text(g,L"点击任意节点查看配方与获取地点",480,132,320,13,soft);
+                std::vector<Species> targets;
+                for(auto& [pid,_]:pins.counts)if(book.entries.contains(pid))targets.push_back(pid);
+                Species rootId=0;
+                if(routeTarget && std::find(targets.begin(),targets.end(),routeTarget)!=targets.end())rootId=routeTarget;
+                else if(book.priority && std::find(targets.begin(),targets.end(),book.priority)!=targets.end())rootId=book.priority;
+                else if(!targets.empty())rootId=targets.front();
+                text(g,L"配种树预览",480,96,150,20,white,true);
+                if(targets.size()>1){
+                    int shown=std::min(int(targets.size()),3);
+                    int bw=330/shown;
+                    for(int i=0;i<shown;++i)
+                        button({480+i*bw,128,bw-6,28},book.name(targets[i]),selectRouteTarget,targets[i]==rootId,targets[i]);
+                }else{
+                    text(g,L"点击任意节点查看配方与获取地点",480,128,320,13,soft);
+                }
                 auto pickRec=[&](Species id)->const Recipe*{
                     if(!book.entries.contains(id))return nullptr;
                     auto& recs=book.entries.at(id).recipes;
