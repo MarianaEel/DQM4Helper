@@ -273,9 +273,10 @@ sealed partial class Journal : Form {
         if(handoff && error==null && watching && GameId()!=0){lastPid=GameId();Begin("Connect");return;}
         if(error!=null){quick=false;Problem(error);return;}
         if(last=="finished" && watching){status.Text="游戏已退出。正在等待下次启动。";tray.Text="原野手记 · 等待游戏";Hide();return;}
-        if(last=="finished" || (mode=="Book" && quick)){Close();return;}
+        if(quick && (last=="finished" || mode=="Book")){Close();return;}
         status.ForeColor=Gold;
         switch(last){
+        case "finished":status.Text="游戏已退出。可继续查看图鉴或重新启动游戏。";break;
         case "installed":SetPage(false);status.Text="插件已安装/更新。可直接启动，或在「插件管理」开启自动连接。";break;
         case "missing":status.Text="插件文件缺失。请退出游戏后点击「更新插件」。";break;
         case "ready":status.Text=NeedsSetup?"版本检查通过。可安装游戏插件，或选择临时启动。":"版本检查通过，可启动游戏或连接已运行的游戏。";break;
