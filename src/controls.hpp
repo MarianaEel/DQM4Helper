@@ -35,7 +35,7 @@ struct Controls {
     static constexpr int width=856,height=616,perPage=5;
     enum {close=1,nearby,dex,goals,routes,medals,settings,prev,next,mode=10,size=20,alpha=30,side=40,list=50,display,flatWorldToggle,
           reset=60,filter,detail,prefer,prioritize,chooseRecipe,inspectRecipe,spotFilter,trackSpot,alert,inc=70,dec,remove,wikiToggle,bulkCache,attributes,habitats,uses,moreInfo,jump,findPlace,onlyPots,cycleContainers,togglePlants,focusMedals,
-          setStatus=100,setRank=110,setFamily=130,setSort=150,clearDexFilter=160};
+          setStatus=100,setRank=110,setFamily=130,setSort=150,clearDexFilter=160,toggleTree=161};
     struct Hit {Box rect;int action;Species id;};
     std::vector<Hit> hits;
     std::filesystem::path directory;
@@ -144,7 +144,8 @@ struct Controls {
         int plants=1;showPlants=(in>>plants)?(plants!=0):true;
     }
     int view=0,rankFilter=0,familyFilter=0,sortMode=0;
-    bool filterOpen=false;
+    bool filterOpen=false,treeView=true;
+    std::wstring hoverTrait;
     int activeDexFilters() const { return (view!=0)+(rankFilter!=0)+(familyFilter!=0)+(sortMode!=0); }
     Species selected=0;
     std::wstring query,spotQuery;
@@ -295,8 +296,9 @@ struct Controls {
             return;
         }
         if(action==close){dismiss();return;}
-        if(action>=nearby && action<=settings){tab=action;page=0;cursor=-1;selected=0;filterOpen=false;trail.clear();infoPage=0;infoMode=attributes;}
-        if(action==filter){filterOpen=!filterOpen;cursor=-1;}
+        if(action>=nearby && action<=settings){tab=action;page=0;cursor=-1;selected=0;filterOpen=false;hoverTrait.clear();trail.clear();infoPage=0;infoMode=attributes;}
+        if(action==filter){filterOpen=!filterOpen;hoverTrait.clear();cursor=-1;}
+        if(action==toggleTree){treeView=!treeView;hoverTrait.clear();cursor=-1;}
         if(action>=setStatus && action<setStatus+5){view=action-setStatus;page=0;}
         if(action>=setRank && action<setRank+10){int r=action-setRank;rankFilter=(rankFilter==r && r!=0)?0:r;page=0;}
         if(action>=setFamily && action<setFamily+9){int f=action-setFamily;familyFilter=(familyFilter==f && f!=0)?0:f;page=0;}
@@ -467,7 +469,7 @@ struct Controls {
         button({302,84,75,42},L"小徽章",medals,tab==medals);
         button({379,84,59,42},L"设置",settings,tab==settings);
         int active=cursor>=7?cursor:hover;
-        if(tab!=settings && !(tab==dex && !selected && filterOpen))for(int i=0;i<4 && page*perPage+i+1<int(ids.size());++i)
+        if(tab!=settings)for(int i=0;i<4 && page*perPage+i+1<int(ids.size());++i)
             rule(g,28,249+i*66,406,0xff243348);
         if(tab==medals){
             const wchar_t* types[]={L"全部线索",L"固定和任务",L"随机容器"};
@@ -511,7 +513,8 @@ struct Controls {
             static const wchar_t* prefs[]={L"均衡",L"少配种",L"少招募",L"优先驯服"};
             if(tab==routes){
                 button({24,138,135,34},std::wstring(L"偏好 · ")+prefs[book.preference]+L"  ›",prefer,false);
-                text(g,book.nextAction.empty()?L"按库存估算，等级和血统请在游戏确认":L"下一步   "+book.nextAction,168,145,270,13,book.nextAction.empty()?soft:gold,true);
+                if(!pins.counts.empty())button({354,138,84,34},treeView?L"看资料":L"配种树",toggleTree,treeView);
+                text(g,book.nextAction.empty()?L"按库存估算，等级和血统请在游戏确认":L"下一步   "+book.nextAction,168,145,pins.counts.empty()?270:180,13,book.nextAction.empty()?soft:gold,true);
             }else if(selected){
                 button({24,138,65,34},L"返回",detail);
                 text(g,book.name(selected),98,143,217,16,white,true);
@@ -519,34 +522,9 @@ struct Controls {
             }else{
                 if(!search)text(g,L"名字、地点、特性  空格组合",60,146,207,14,soft);
                 int nf=activeDexFilters();
-                std::wstring fl=filterOpen?L"收起筛选  ▴":(nf?L"筛选("+std::to_wstring(nf)+L") · "+std::to_wstring(ids.size())+L" ▾":L"筛选 · "+std::to_wstring(ids.size())+L" ▾");
+                std::wstring fl=filterOpen?L"完成筛选  ✓":(nf?L"筛选("+std::to_wstring(nf)+L") · "+std::to_wstring(ids.size())+L" ▾":L"筛选 · "+std::to_wstring(ids.size())+L" ▾");
                 button({282,139,156,38},fl,filter,filterOpen || nf>0);
             }
-            if(tab==dex && !selected && filterOpen){
-                pill(g,{24,186,416,374},panelBlue,edgeBlue);
-                text(g,L"收集状态",38,197,90,13,soft,true);
-                for(int k=0;k<5;++k)button({38+k*78,219,73,28},filters[k],setStatus+k,view==k);
-                text(g,L"阶级",38,258,90,13,soft,true);
-                static const wchar_t* rankLabels[]={L"全部",L"G",L"F",L"E",L"D",L"C",L"B",L"A",L"S",L"X"};
-                for(int k=0;k<10;++k){
-                    int row=k/5,col=k%5;
-                    button({38+col*78,280+row*33,73,28},rankLabels[k],setRank+k,rankFilter==k);
-                }
-                text(g,L"系别",38,354,90,13,soft,true);
-                static const wchar_t* famLabels[]={L"全部",L"史莱姆",L"龙",L"自然",L"魔兽",L"物质",L"恶魔",L"不死",L"？？？"};
-                for(int k=0;k<9;++k){
-                    int row=k/5,col=k%5;
-                    button({38+col*78,376+row*33,73,28},famLabels[k],setFamily+k,familyFilter==k);
-                }
-                text(g,L"排序",38,450,90,13,soft,true);
-                static const wchar_t* sortLabels[]={L"图鉴号",L"HP",L"MP",L"攻击",L"防御",L"速度",L"智慧"};
-                for(int k=0;k<7;++k){
-                    int x=k==0?38:116+(k-1)*52,w=k==0?73:48;
-                    button({x,472,w,28},sortLabels[k],setSort+k,sortMode==k);
-                }
-                button({38,516,118,32},L"清空筛选",clearDexFilter);
-                button({268,516,158,32},L"查看结果  ("+std::to_wstring(ids.size())+L")",filter,true);
-            }else{
             Species rowFocus=0;
             if(tab==dex && !selected && page*perPage<int(ids.size())){
                 int end=std::min(int(ids.size()),page*perPage+perPage);
@@ -612,7 +590,6 @@ struct Controls {
                     button({274,y+4,74,34},e.recipes.empty()?L"来源":L"配方 "+std::to_wstring(e.recipes.size()),detail,false,id);
                     button({354,y+4,84,34},pins.counts.contains(id)?L"★  +1":L"＋ 愿望",inc,true,id);
                 }
-            }
             }
         }else if(tab==settings){
             auto segment=[&](int y,const wchar_t* title,int base,int active,std::vector<std::wstring> labels){
@@ -692,7 +669,116 @@ struct Controls {
                 auto link=book.links.lower_bound(size_t(page*perPage));
                 showId=(link==book.links.end()?book.links.begin():link)->second;
             }
-            if(tab==settings){
+            if(tab==dex && !selected && filterOpen){
+                Profiles::backdrop(g);
+                text(g,L"图鉴筛选与排序",480,104,220,20,white,true);
+                text(g,L"符合条件  "+std::to_wstring(ids.size())+L" / "+std::to_wstring(book.entries.size())+L" 种  ·  点击左侧怪物查看详情",480,138,340,13,gold);
+                static const wchar_t* filters[]={L"全部",L"未收集",L"持有",L"缺料",L"未知"};
+                static const wchar_t* rankLabels[]={L"全部",L"G",L"F",L"E",L"D",L"C",L"B",L"A",L"S",L"X"};
+                static const wchar_t* famLabels[]={L"全部",L"史莱姆",L"龙",L"自然",L"魔兽",L"物质",L"恶魔",L"不死",L"？？？"};
+                static const wchar_t* sortLabels[]={L"图鉴号",L"HP",L"MP",L"攻击",L"防御",L"速度",L"智慧"};
+                text(g,L"收集状态",480,180,90,13,soft,true);
+                for(int k=0;k<5;++k)button({480+k*67,202,63,28},filters[k],setStatus+k,view==k);
+                text(g,L"阶级",480,242,90,13,soft,true);
+                for(int k=0;k<10;++k)button({480+(k%5)*67,264+(k/5)*33,63,28},rankLabels[k],setRank+k,rankFilter==k);
+                text(g,L"系别",480,338,90,13,soft,true);
+                for(int k=0;k<9;++k)button({480+(k%5)*67,360+(k/5)*33,63,28},famLabels[k],setFamily+k,familyFilter==k);
+                text(g,L"排序",480,434,90,13,soft,true);
+                for(int k=0;k<7;++k){
+                    int x=k==0?480:547+(k-1)*44,w=k==0?63:41;
+                    button({x,456,w,28},sortLabels[k],setSort+k,sortMode==k);
+                }
+                button({480,504,116,34},L"清空筛选",clearDexFilter);
+                button({685,504,126,34},L"完成筛选",filter,true);
+            }else if(tab==routes && treeView && !pins.counts.empty()){
+                Profiles::backdrop(g,0xff274863);
+                Species rootId=(book.priority && book.entries.contains(book.priority))?book.priority:0;
+                if(!rootId)for(auto& [pid,_]:pins.counts)if(book.entries.contains(pid)){rootId=pid;break;}
+                text(g,L"配种树预览",480,100,180,20,white,true);
+                text(g,L"点击任意节点查看配方与获取地点",480,132,320,13,soft);
+                auto pickRec=[&](Species id)->const Recipe*{
+                    if(!book.entries.contains(id))return nullptr;
+                    auto& recs=book.entries.at(id).recipes;
+                    if(recs.empty())return nullptr;
+                    size_t idx=book.chosen.contains(id)?book.chosen.at(id):0;
+                    return &recs[std::min(idx,recs.size()-1)];
+                };
+                auto nodeColor=[&](Species id)->DWORD{
+                    if(!id)return skyBlue;
+                    auto st=frozen?frozen->lookup(id):Stock{};
+                    if(st.owned.value_or(0)>0)return mint;
+                    if(st.record==Record::unseen || st.record==Record::seen)return lilac;
+                    return gold;
+                };
+                auto drawNode=[&](Box nb,const std::wstring& label,Species id){
+                    DWORD col=nodeColor(id);
+                    bool over=int(hits.size())==hover;
+                    if(id)hits.push_back({nb,jump,id});
+                    pill(g,nb,over?0xff2e425c:0xff162133,over?white:col);
+                    SolidBrush dot{Color(col)};g.FillEllipse(&dot,nb.x+8,nb.y+nb.h/2-3,6,6);
+                    text(g,label,nb.x+18,nb.y+(nb.h-14)/2-1,nb.w-22,nb.w<95?11:13,white,id==rootId);
+                };
+                auto connect=[&](int x1,int y1,int x2,int y2){
+                    Pen lp{Color(0xff4f6a8a),1.4f};
+                    int my=(y1+y2)/2;
+                    g.DrawLine(&lp,x1,y1,x1,my);
+                    g.DrawLine(&lp,x1,my,x2,my);
+                    g.DrawLine(&lp,x2,my,x2,y2);
+                };
+                if(rootId){
+                    Box rbox{556,166,180,36};
+                    drawNode(rbox,book.name(rootId),rootId);
+                    if(const Recipe* r0=pickRec(rootId)){
+                        struct Child { Species id; std::wstring label; };
+                        std::vector<Child> l1;
+                        if(!r0->parents.empty()){
+                            for(auto p:r0->parents)l1.push_back({p,book.name(p)});
+                        }else{
+                            if(!r0->a.empty())l1.push_back({0,Book::family(r0->a)});
+                            if(!r0->b.empty())l1.push_back({0,Book::family(r0->b)});
+                            else if(!r0->rank.empty())l1.push_back({0,wide(r0->rank)+L" 级任意"});
+                        }
+                        if(l1.size()==4){
+                            for(int i=0;i<4;++i){
+                                Box nb{470+i*90,254,84,34};
+                                connect(646,202,nb.x+nb.w/2,nb.y);
+                                drawNode(nb,l1[i].label,l1[i].id);
+                            }
+                            text(g,L"四祖特殊配种：四只祖辈两两组合后再合出目标",480,322,340,13,gold);
+                        }else if(!l1.empty()){
+                            int cnt=int(l1.size());
+                            for(int i=0;i<cnt && i<2;++i){
+                                Box nb{cnt==1?556:(474+i*182),254,164,34};
+                                connect(646,202,nb.x+nb.w/2,nb.y);
+                                drawNode(nb,l1[i].label,l1[i].id);
+                                bool needChild=l1[i].id && (!frozen || frozen->lookup(l1[i].id).owned.value_or(0)<=0);
+                                if(needChild){
+                                    if(const Recipe* r1=pickRec(l1[i].id)){
+                                        std::vector<Child> l2;
+                                        if(!r1->parents.empty()){
+                                            for(auto p:r1->parents)if(l2.size()<2)l2.push_back({p,book.name(p)});
+                                        }else{
+                                            if(!r1->a.empty())l2.push_back({0,Book::family(r1->a)});
+                                            if(!r1->b.empty())l2.push_back({0,Book::family(r1->b)});
+                                        }
+                                        for(int j=0;j<int(l2.size());++j){
+                                            Box sb{nb.x+j*84,346,80,32};
+                                            connect(nb.x+nb.w/2,nb.y+nb.h,sb.x+sb.w/2,sb.y);
+                                            drawNode(sb,l2[j].label,l2[j].id);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }else{
+                        text(g,L"无配种配方，请直接捕捉或查看获取地点",480,235,330,14,soft);
+                    }
+                }
+                SolidBrush dm{Color(mint)},dg{Color(gold)},ds{Color(skyBlue)};
+                g.FillEllipse(&dm,480,523,7,7);text(g,L"已持有",492,518,52,12,soft);
+                g.FillEllipse(&dg,552,523,7,7);text(g,L"待获取",564,518,52,12,soft);
+                g.FillEllipse(&ds,624,523,7,7);text(g,L"系别通配",636,518,70,12,soft);
+            }else if(tab==settings){
                 Profiles::backdrop(g);
                 text(g,L"原野预览",480,111,260,19,white,true);
                 text(g,opts.enabled?L"模拟数据   /   按当前设置预览":L"原野提示已关闭",480,155,305,14,soft);
@@ -725,7 +811,7 @@ struct Controls {
                 text(g,L"在图鉴加入愿望后可查看配种路线",484,378,274,14,soft);
             }else{
                 if(infoId!=showId){infoId=showId;infoPage=0;}
-                art.draw(g,book,showId,infoMode==attributes);
+                art.draw(g,book,showId,infoMode==attributes,hoverTrait);
                 if(book.entries.contains(showId)){
                     auto& e=book.entries.at(showId);
                     if(infoMode==habitats){
@@ -765,7 +851,7 @@ struct Controls {
                 }
             }
         }
-        if(ids.size()>perPage && !(tab==dex && !selected && filterOpen)){
+        if(ids.size()>perPage){
                 if(page>0)button({24,525,92,30},L"上一页",prev);
                 text(g,std::to_wstring(page+1)+L" / "+std::to_wstring((ids.size()+perPage-1)/perPage),207,530,95,14,soft);
                 if((page+1)*perPage<int(ids.size()))button({345,525,92,30},L"下一页",next);
@@ -786,6 +872,8 @@ struct Controls {
             else text(g,L"头像  ·  仅本地",706,584,126,13,soft,true);
         }
         text(g,saveError?L"设置写入失败，请检查助手目录权限。":(tab==routes?L"数量齐仅指库存，配种前请核对等级、加值与血统":selected?L"固定后优先按此配方规划   ·   取消固定恢复自动选择":L"Tab 切栏   ·   方向键选择   ·   Enter 确认   ·   F10 返回"),25,584,670,13,saveError?gold:soft);
+        if(!hoverTrait.empty() && tab!=medals && tab!=settings && !(tab==dex && filterOpen) && !(tab==routes && treeView) && infoMode==attributes)
+            art.drawTraitTooltip(g,hoverTrait);
         Pen grip{Color(0xff526885),1.3f};
         for(int k=0;k<3;++k)g.DrawLine(&grip,width-6-k*4,height-3,width-3,height-6-k*4);
     }
@@ -865,7 +953,7 @@ struct Controls {
             return 0;
         case WM_MOUSELEAVE:
             c->trackingMouse=false;
-            if(c->hover!=-1){c->hover=-1;InvalidateRect(h,nullptr,FALSE);}
+            if(c->hover!=-1 || !c->hoverTrait.empty()){c->hover=-1;c->hoverTrait.clear();InvalidateRect(h,nullptr,FALSE);}
             return 0;
         case WM_MOUSEMOVE:case WM_LBUTTONDOWN:{
             if(msg==WM_MOUSEMOVE && !c->trackingMouse){
@@ -883,11 +971,12 @@ struct Controls {
                 c->setCurveFromX(x);
                 return 0;
             }
-            if(msg==WM_LBUTTONDOWN && c->tab==dex && !c->selected && !c->filterOpen && x>=24 && x<271 && y>=187 && y<517){
+            if(msg==WM_LBUTTONDOWN && c->tab==dex && !c->selected && x>=24 && x<271 && y>=187 && y<517){
+                if(c->filterOpen)c->filterOpen=false;
                 c->selectRow(c->page*perPage+(y-187)/66);
                 InvalidateRect(h,nullptr,FALSE);return 0;
             }
-            if(msg==WM_MOUSEMOVE && !c->locked && (c->tab==dex || c->tab==nearby || c->tab==goals) && !c->selected && !(c->tab==dex && c->filterOpen) && x>=24 && x<440 && y>=187 && y<517){
+            if(msg==WM_MOUSEMOVE && !c->locked && (c->tab==dex || c->tab==nearby || c->tab==goals) && !c->selected && x>=24 && x<440 && y>=187 && y<517){
                 int index=c->page*perPage+(y-187)/66;
                 if(index<int(c->ids.size()) && c->previewId!=c->ids[index]){
                     c->cursor=-1;c->previewId=c->ids[index];InvalidateRect(h,nullptr,FALSE);
@@ -901,8 +990,19 @@ struct Controls {
             if(msg==WM_LBUTTONDOWN && y<63 && hit<0){
                 ReleaseCapture();SendMessageW(h,WM_NCLBUTTONDOWN,HTCAPTION,0);return 0;
             }
-            if(msg==WM_LBUTTONDOWN && hit>=0){c->cursor=-1;c->act(c->hits[hit].action,c->hits[hit].id);}
-            else if(hit!=c->hover){c->hover=hit;InvalidateRect(h,nullptr,FALSE);}
+            if(msg==WM_LBUTTONDOWN && hit>=0){c->cursor=-1;c->act(c->hits[hit].action,c->hits[hit].id);return 0;}
+            std::wstring overTrait;
+            for(auto& [tb,tn]:c->art.traitHits){
+                if(x>=tb.x && x<tb.x+tb.w && y>=tb.y && y<tb.y+tb.h){overTrait=tn;break;}
+            }
+            if(msg==WM_LBUTTONDOWN && !overTrait.empty()){
+                c->tab=dex;c->selected=0;c->filterOpen=false;c->page=0;c->cursor=-1;c->locked=false;c->previewId=0;
+                c->query=overTrait;c->hoverTrait.clear();
+                if(c->search){c->restoringQuery=true;c->searchTab=dex;SetWindowTextW(c->search,overTrait.c_str());c->restoringQuery=false;}
+                c->populate();InvalidateRect(h,nullptr,FALSE);UpdateWindow(h);
+                return 0;
+            }
+            if(hit!=c->hover || overTrait!=c->hoverTrait){c->hover=hit;c->hoverTrait=overTrait;InvalidateRect(h,nullptr,FALSE);}
             return 0;
         }
         case WM_PAINT:{

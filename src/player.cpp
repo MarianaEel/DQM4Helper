@@ -238,8 +238,10 @@ int run(bool test,DWORD pid){
             ui.book.refresh(*s,ui.pins);
             auto rows=field::Field(r).cards(ui.book.needs);
             for(auto& card:rows)if(ui.book.entries.contains(card.actor.species)){
+                auto& entry=ui.book.entries.at(card.actor.species);
+                card.rank=entry.rank;
                 card.medal=ui.notifyMedals && hud::medalCandidate(card.actor.species);
-                auto& family=ui.book.entries.at(card.actor.species).family;
+                auto& family=entry.family;
                 auto& needs=ui.book.plan.families;
                 if(needs.contains(family) && !card.target){
                     card.candidate=true;

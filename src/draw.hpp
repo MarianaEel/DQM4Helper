@@ -77,7 +77,19 @@ inline void paintCards(Graphics& g,const std::vector<Label>& labels) {
         if(c.container && !c.medal && !c.plant)text(g,L"?",b.x+6,b.y+6,16,15,skyBlue,true);
         else if(c.highlighted() || c.selected)spark(g,b.x+12,b.y+17,6,accent);
         else{SolidBrush marker{Color(accent)};g.FillEllipse(&marker,b.x+9,b.y+14,5,5);}
-        text(g,wide(c.actor.label),b.x+21,b.y+6,b.w-(c.selected?72:29),16,c.highlighted()||c.selected?white:soft,true);
+        int rightReserve=c.selected?72:29;
+        if(!c.rank.empty() && !c.container && !c.plant)rightReserve+=26;
+        text(g,wide(c.actor.label),b.x+21,b.y+6,std::max(30,b.w-rightReserve),16,c.highlighted()||c.selected?white:soft,true);
+        if(!c.rank.empty() && !c.container && !c.plant){
+            int rx=b.x+b.w-(c.selected?74:28);
+            DWORD rcol=(c.rank=="X" || c.rank=="S")?gold:c.rank=="A"?lilac:(c.rank=="B" || c.rank=="C")?skyBlue:soft;
+            pill(g,{rx,b.y+7,20,18},0xff182233,rcol&0xaaffffff);
+            Font rf(L"Microsoft YaHei",11.f,FontStyleBold,UnitPixel);
+            SolidBrush rb{Color(rcol)};
+            StringFormat rfmt;rfmt.SetAlignment(StringAlignmentCenter);rfmt.SetLineAlignment(StringAlignmentCenter);
+            auto rw=wide(c.rank);
+            g.DrawString(rw.c_str(),-1,&rf,RectF(REAL(rx),REAL(b.y+7),20.f,18.f),&rfmt,&rb);
+        }
         if(c.selected)text(g,L"选中",b.x+b.w-48,b.y+8,44,13,mint,true);
         if(b.h<50) continue;
         int x=b.x+11;

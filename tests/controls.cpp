@@ -32,7 +32,9 @@ int main(){
                 panel.rows={{L"杀戮机器",L"0 / 1",false},{L"史莱姆",L"2 / 2",true}};
                 paintPanel(canvas,panel);
                 field::Card need{{10004,"多拉奇",.5f,.5f,12},true,1,1,0};
+                need.rank="B";
                 field::Card other{{10003,"史莱姆",.5f,.5f,7},false,0,0,3};
+                other.rank="G";
                 paintCards(canvas,{{need,{25,18,220,62},130,98},{other,{105,111,158,36},177,164}});
             }
             assert(view.Save(L"build/field-ui.png",&png)==Ok);
@@ -158,6 +160,8 @@ int main(){
         c.selectRow(2);assert(c.locked && c.previewId==10003);
         c.selectRow(2);assert(!c.locked);
         render(L"build/dex.png");
+        assert(!c.art.traitDesc.empty());
+        c.hoverTrait=L"电击秘诀";render(L"build/trait-tip.png");c.hoverTrait.clear();
         for(Species id=10001;id<=10005;++id){
             if(std::filesystem::exists(std::filesystem::path("build/wiki-icons")/(std::to_string(id-10000)+".png")))
                 assert(c.art.custom.at(id));

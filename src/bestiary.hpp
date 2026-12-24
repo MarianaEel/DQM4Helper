@@ -45,6 +45,8 @@ inline bool medalCandidate(Species id){return id==Book::offset+20 || id==Book::o
 struct Profiles {
     struct Stats {int cap[6]{};std::wstring traits[6];};
     std::map<Species,Stats> profiles;
+    std::map<std::wstring,std::wstring> traitDesc;
+    std::vector<std::pair<Box,std::wstring>> traitHits;
     int maxCap[6]{};
     std::set<Species> wanted,inFlight,fromWiki;
     std::map<Species,ULONGLONG> retry;
@@ -217,6 +219,13 @@ struct Profiles {
             profiles[id+Book::offset]=info;
             for(int j=0;j<6;++j)maxCap[j]=std::max(maxCap[j],info.cap[j]);
         }
+        traitDesc.clear();
+        std::ifstream tin(data/L"traits.tsv");
+        for(std::string line;std::getline(tin,line);){
+            auto tab=line.find('\t');
+            if(tab==std::string::npos || !tab)continue;
+            traitDesc[wide(line.substr(0,tab))]=wide(line.substr(tab+1));
+        }
         refreshCacheCount();
     }
     bool matches(Species id,const std::wstring& q)const{
@@ -275,7 +284,8 @@ struct Profiles {
         spark(g,647,119,5,0xffd0b895);spark(g,806,173,5,0xffd0b895);
         spark(g,617,98,3,0xff9c97b8);spark(g,803,105,3,0xffaea7c4);g.Restore(saved);
     }
-    void draw(Graphics& g,const Book& book,Species id,bool summary=true){
+    void draw(Graphics& g,const Book& book,Species id,bool summary=true,const std::wstring& hoveredTrait={}){
+        traitHits.clear();
         DWORD tint=0xff34557a;
         if(book.entries.contains(id)){
             const auto& family=book.entries.at(id).family;
@@ -322,10 +332,29 @@ struct Profiles {
             int x=482+col*171;
             text(g,col?L"L 型追加":L"基础特性",x,448,144,13,col?gold:skyBlue,true);
             for(int i=0;i<3;++i){
-                spark(g,x+6,486+i*25,4,col?gold:skyBlue);
-                text(g,st.traits[col*3+i],x+16,475+i*25,146,14,white);
+                const auto& tr=st.traits[col*3+i];
+                Box box{x-4,473+i*25,160,22};
+                traitHits.push_back({box,tr});
+                bool hot=!hoveredTrait.empty() && hoveredTrait==tr;
+                if(hot)pill(g,box,0xff2b3d57,col?gold:skyBlue);
+                spark(g,x+6,484+i*25,4,col?gold:skyBlue);
+                text(g,tr,x+16,475+i*25,142,14,hot?(col?gold:white):white,hot);
             }
         }
+    }
+    void drawTraitTooltip(Graphics& g,const std::wstring& trait) const {
+        if(trait.empty())return;
+        auto it=traitDesc.find(trait);
+        std::wstring desc=it!=traitDesc.end()?it->second:L"暂无详细说明。";
+        Box b{472,366,348,96};
+        pill(g,b,0xf6111927,gold);
+        spark(g,b.x+16,b.y+18,5,gold);
+        text(g,trait,b.x+27,b.y+9,b.w-40,14,gold,true);
+        Font f(L"Microsoft YaHei",13.f,FontStyleRegular,UnitPixel);
+        SolidBrush brush{Color(white)};
+        StringFormat fmt;fmt.SetTrimming(StringTrimmingEllipsisCharacter);
+        g.DrawString(desc.c_str(),-1,&f,RectF(REAL(b.x+14),REAL(b.y+33),REAL(b.w-28),38.f),&fmt,&brush);
+        text(g,L"点击特性反查拥有此特性的全部怪物",b.x+14,b.y+74,b.w-28,11,skyBlue);
     }
 };
 }
