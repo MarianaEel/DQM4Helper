@@ -7,7 +7,7 @@ namespace hud {
 using namespace dqm4::v1;
 struct Options {
     int mode=0, size=1, opacity=2, side=1;
-    bool list=true, enabled=true;
+    bool list=true, enabled=true, flatWorld=false;
     void load(const std::filesystem::path& file){
         Options candidate;
         std::ifstream in(file);
@@ -16,25 +16,36 @@ struct Options {
            && unsigned(candidate.side)<2){
             bool value;
             if(in>>value)candidate.enabled=value;
+            if(in>>value)candidate.flatWorld=value;
             *this=candidate;
         }
     }
     bool save(const std::filesystem::path& file) const {
         std::ofstream out(file);
-        out<<mode<<" "<<size<<" "<<opacity<<" "<<side<<" "<<list<<" "<<enabled<<"\n";
+        out<<mode<<" "<<size<<" "<<opacity<<" "<<side<<" "<<list<<" "<<enabled<<" "<<flatWorld<<"\n";
         out.close();return bool(out);
     }
 };
 
 struct Controls {
     static constexpr int width=856,height=616,perPage=5;
-    enum {close=1,nearby,dex,goals,routes,medals,settings,prev,next,mode=10,size=20,alpha=30,side=40,list=50,display,
+    enum {close=1,nearby,dex,goals,routes,medals,settings,prev,next,mode=10,size=20,alpha=30,side=40,list=50,display,flatWorldToggle,
           reset=60,filter,detail,prefer,prioritize,chooseRecipe,inspectRecipe,spotFilter,trackSpot,alert,inc=70,dec,remove,wikiToggle,bulkCache,attributes,habitats,uses,moreInfo,jump,findPlace,onlyPots,cycleContainers,togglePlants,focusMedals};
     struct Hit {Box rect;int action;Species id;};
     std::vector<Hit> hits;
     std::filesystem::path directory;
     field::Pins pins;
     Options opts;
+    HANDLE flatMap=nullptr;
+    volatile uint32_t* flatView=nullptr;
+    ~Controls(){if(flatView)UnmapViewOfFile(const_cast<uint32_t*>(flatView));if(flatMap)CloseHandle(flatMap);}
+    void publishFlat(){
+        if(!flatView){
+            flatMap=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,sizeof(uint32_t),L"Local\\DQM4.Companion.flat.1");
+            if(flatMap)flatView=static_cast<volatile uint32_t*>(MapViewOfFile(flatMap,FILE_MAP_WRITE,0,0,sizeof(uint32_t)));
+        }
+        if(flatView)*flatView=opts.flatWorld?1u:0u;
+    }
     HWND hwnd=nullptr,game=nullptr;
     int tab=nearby,page=0,hover=-1;
     std::wstring stockStamp;
@@ -280,12 +291,14 @@ struct Controls {
             saveError=!pins.save(directory/L"targets.txt");
         } else if(action>=mode && action<=reset){
             if(action==reset)opts={};
+            else if(action==flatWorldToggle)opts.flatWorld=!opts.flatWorld;
             else if(action==display)opts.enabled=!opts.enabled;
             else if(action==list)opts.list=!opts.list;
             else if(action>=side)opts.side=action-side;
             else if(action>=alpha)opts.opacity=action-alpha;
             else if(action>=size)opts.size=action-size;
             else opts.mode=action-mode;
+            publishFlat();
             saveError=!opts.save(directory/L"display.ini");
         }
         if(action==prev || action==next || action==filter || (action>=nearby && action<=settings)){previewId=0;locked=false;}
@@ -531,10 +544,12 @@ struct Controls {
             segment(319,L"清单位置",side,opts.side,{L"左侧",L"右侧"});
             text(g,L"常驻愿望清单",25,382,190,14,white,true);
             button({335,375,103,36},opts.list?L"已开启":L"已关闭",list,opts.list);
-            text(g,L"原野提示总开关",25,435,190,14,white,true);
-            button({335,428,103,36},opts.enabled?L"已开启":L"已关闭",display,opts.enabled);
-            button({26,470,114,34},L"恢复默认",reset);
-            text(g,L"更改自动保存，返回游戏后生效",171,476,270,14,soft);
+            text(g,L"原野提示总开关",25,428,190,14,white,true);
+            button({335,421,103,36},opts.enabled?L"已开启":L"已关闭",display,opts.enabled);
+            text(g,L"原野去球面（防眩晕）",25,474,240,14,white,true);
+            button({335,467,103,36},opts.flatWorld?L"已开启":L"已关闭",flatWorldToggle,opts.flatWorld);
+            button({26,516,114,34},L"恢复默认",reset);
+            text(g,L"更改自动保存，返回游戏后立即生效",154,522,290,14,soft);
         }else{
             text(g,offline?(tab==nearby?L"上次同步时持有的物种   ·   仅显示已确认数量":L"调整愿望数量   ·   进入原野后重新核对库存"):(tab==nearby?L"打开时的原野快照   ·   添加即多收集 1 只":L"调整目标数量，返回原野后自动同步库存"),25,147,420,14,soft);
             if(ids.empty()){
@@ -771,7 +786,7 @@ struct Controls {
         return CallWindowProcW(c->editProc,h,msg,w,l);
     }
     void init(std::filesystem::path root){
-        directory=root;pins.load(root/L"targets.txt");opts.load(root/L"display.ini");
+        directory=root;pins.load(root/L"targets.txt");opts.load(root/L"display.ini");publishFlat();
         book.load(root.parent_path()/L"data");art.load(root.parent_path()/L"data");readMedals();
         for(auto& [id,e]:book.entries)names[id]=e.label;
         for(auto& [id,name]:pins.labels)if(id<Book::offset && pins.counts.contains(id) && book.byName.contains(name)){

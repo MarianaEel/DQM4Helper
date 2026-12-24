@@ -36,7 +36,7 @@ s=s.replace('*outOwnedCount = 0;', '*outOwnedCount = -1;')
 s=s.replace('if (SafeQueryMonsterLibrary(kindId, &s, &r, &owned)) {',
             'libEntry = {}; libEntry.ownedCount=-1;\n            if ((libEntry.libraryOK=SafeQueryMonsterLibrary(kindId, &s, &r, &owned))) {')
 s=s.replace('static void UpdateOverlayFieldAllowedOnGameThread() {',
-            '#include "field.inc"\nstatic void UpdateOverlayFieldAllowedOnGameThread() {')
+            '#include "field.inc"\n#include "flat.inc"\nstatic void UpdateOverlayFieldAllowedOnGameThread() {')
 s += '''    try {
         // Suppress duplicate camera passes only. GetTickCount64 has coarse resolution.
         const auto time=std::chrono::duration_cast<std::chrono::microseconds>(
@@ -46,11 +46,12 @@ s += '''    try {
 s+=take(2701,2707)
 s+='            companion::lastFrame=time;\n'
 s+='            companion::scene::scan.camera=static_cast<const unsigned char*>(camComp);\n'
+s+='            companion::flatworld::sync();\n'
 s+=take(2708,2710)
 s+='    } catch (...) { companion::fieldActive=false; }\n}\n'
 s+=take(2777,2803)
 s+=take(4034,4034)+'    if(!companion::start())return 0;\n'
-s+=take(4049,4429)+take(4474,4478)+take(4512,4557)+take(4562,len(lines))
+s+=take(4049,4429)+'    companion::flatworld::install(addrSetScalar,addrGetScalar,addrUpdateRender);\n'+take(4474,4478)+take(4512,4557)+take(4562,len(lines))
 assert s.count('if (InstallDetour(')==1
 assert 'StartRenderHook(' not in s and 'SafeWriteFloatAt(desiredView' not in s
 (out/'main.cpp').write_text(s,encoding='utf-8')
