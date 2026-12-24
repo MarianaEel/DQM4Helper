@@ -160,8 +160,9 @@ int main(){
         c.selectRow(2);assert(c.locked && c.previewId==10003);
         c.selectRow(2);assert(!c.locked);
         render(L"build/dex.png");
-        assert(!c.art.traitDesc.empty());
+        assert(!c.art.traitDesc.empty() && c.art.innateSkill.size()==580 && !c.art.talentInfo.empty());
         c.hoverTrait=L"电击秘诀";render(L"build/trait-tip.png");c.hoverTrait.clear();
+        c.hoverSkill=true;render(L"build/skill-tip.png");c.hoverSkill=false;
         for(Species id=10001;id<=10005;++id){
             if(std::filesystem::exists(std::filesystem::path("build/wiki-icons")/(std::to_string(id-10000)+".png")))
                 assert(c.art.custom.at(id));

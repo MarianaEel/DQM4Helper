@@ -13,7 +13,7 @@ FILES = """
 原野手记.exe README.md LICENSE API.md CONTRIBUTING.md 原野测试说明.md 小徽章调研.md
 检查环境.cmd 开始原野测试.cmd 离线图鉴.cmd 移除测试模块.cmd 跨进程验证.cmd
 data/LICENSE.txt data/SOURCES.md data/locations.tsv data/recipes.tsv
-data/species.tsv data/stats.tsv data/traits.tsv data/wiki.tsv data/meadow.png
+data/species.tsv data/stats.tsv data/traits.tsv data/skills.tsv data/talents.tsv data/wiki.tsv data/meadow.png
 provider/TestSession.ps1 third_party/flat/LICENSE
 build/DQM4-Check.exe build/DQM4-Feed.exe build/DQM4-Overlay.exe
 build/field/winhttp.dll build/field/LICENSE build/field/THIRD_PARTY_LICENSES.txt

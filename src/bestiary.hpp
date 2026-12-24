@@ -44,9 +44,14 @@ inline constexpr MedalSpot spots[]={
 inline bool medalCandidate(Species id){return id==Book::offset+20 || id==Book::offset+292 || id==Book::offset+304 || id==Book::offset+370;}
 struct Profiles {
     struct Stats {int cap[6]{};std::wstring traits[6];};
+    struct TalentInfo { std::wstring summary, evo; };
     std::map<Species,Stats> profiles;
+    std::map<Species,std::wstring> innateSkill;
+    std::map<std::wstring,TalentInfo> talentInfo;
     std::map<std::wstring,std::wstring> traitDesc;
     std::vector<std::pair<Box,std::wstring>> traitHits;
+    Box skillHit{};
+    std::wstring skillHitName;
     int maxCap[6]{};
     std::set<Species> wanted,inFlight,fromWiki;
     std::map<Species,ULONGLONG> retry;
@@ -226,11 +231,40 @@ struct Profiles {
             if(tab==std::string::npos || !tab)continue;
             traitDesc[wide(line.substr(0,tab))]=wide(line.substr(tab+1));
         }
+        innateSkill.clear();
+        std::ifstream sin(data/L"skills.tsv");
+        for(std::string line;std::getline(sin,line);){
+            auto tab=line.find('\t');
+            if(tab==std::string::npos || !tab)continue;
+            Species sid=Species(std::stoul(line.substr(0,tab)));
+            innateSkill[sid+Book::offset]=wide(line.substr(tab+1));
+        }
+        talentInfo.clear();
+        std::ifstream tlin(data/L"talents.tsv");
+        for(std::string line;std::getline(tlin,line);){
+            auto t1=line.find('\t');
+            if(t1==std::string::npos || !t1)continue;
+            auto t2=line.find('\t',t1+1);
+            if(t2==std::string::npos)continue;
+            std::wstring name=wide(line.substr(0,t1));
+            std::wstring sum=wide(line.substr(t1+1,t2-t1-1));
+            std::wstring evo=wide(line.substr(t2+1));
+            if(sum==L"-")sum.clear();
+            if(evo==L"-")evo.clear();
+            talentInfo[name]={std::move(sum),std::move(evo)};
+        }
         refreshCacheCount();
     }
     bool matches(Species id,const std::wstring& q)const{
-        if(!profiles.contains(id))return false;
-        for(auto& t:profiles.at(id).traits)if(t.find(q)!=std::wstring::npos)return true;
+        if(profiles.contains(id)){
+            for(auto& t:profiles.at(id).traits)if(t.find(q)!=std::wstring::npos)return true;
+        }
+        if(auto sit=innateSkill.find(id);sit!=innateSkill.end()){
+            if(sit->second.find(q)!=std::wstring::npos)return true;
+            if(auto tit=talentInfo.find(sit->second);tit!=talentInfo.end()){
+                if(tit->second.summary.find(q)!=std::wstring::npos || tit->second.evo.find(q)!=std::wstring::npos)return true;
+            }
+        }
         return false;
     }
     bool icon(Graphics& g,Species id,int x,int y,int size){
@@ -284,8 +318,9 @@ struct Profiles {
         spark(g,647,119,5,0xffd0b895);spark(g,806,173,5,0xffd0b895);
         spark(g,617,98,3,0xff9c97b8);spark(g,803,105,3,0xffaea7c4);g.Restore(saved);
     }
-    void draw(Graphics& g,const Book& book,Species id,bool summary=true,const std::wstring& hoveredTrait={}){
+    void draw(Graphics& g,const Book& book,Species id,bool summary=true,const std::wstring& hoveredTrait={},bool hoveredSkill=false){
         traitHits.clear();
+        skillHit={};skillHitName.clear();
         DWORD tint=0xff34557a;
         if(book.entries.contains(id)){
             const auto& family=book.entries.at(id).family;
@@ -309,7 +344,14 @@ struct Profiles {
         text(g,L"No. "+e.number,482,98,117,13,gold,true);
         auto label=book.name(id);
         text(g,label,480,120,195,label.size()>9?16:label.size()>7?19:23,white,true);
-        text(g,wide(e.rank)+L" 级    /    "+Book::family(e.family)+(specific?L"":inFlight.contains(id)?L"   加载中":L"   暂无图"),482,164,196,14,soft);
+        text(g,wide(e.rank)+L" 级    /    "+Book::family(e.family)+(specific?L"":inFlight.contains(id)?L"   加载中":L"   暂无图"),482,160,196,13,soft);
+        if(auto sit=innateSkill.find(id);sit!=innateSkill.end()){
+            skillHit={478,182,194,22};
+            skillHitName=sit->second;
+            pill(g,skillHit,hoveredSkill?0xff28424d:0xbb162333,hoveredSkill?mint:0xff3e6b6b);
+            spark(g,488,193,4,mint);
+            text(g,L"技能 · "+sit->second,497,185,172,12,hoveredSkill?white:mint,true);
+        }
         if(!summary || !profiles.contains(id))return;
         auto& st=profiles.at(id);
         text(g,L"基础能力上限",481,267,175,15,white,true);
@@ -355,6 +397,26 @@ struct Profiles {
         StringFormat fmt;fmt.SetTrimming(StringTrimmingEllipsisCharacter);
         g.DrawString(desc.c_str(),-1,&f,RectF(REAL(b.x+14),REAL(b.y+33),REAL(b.w-28),38.f),&fmt,&brush);
         text(g,L"点击特性反查拥有此特性的全部怪物",b.x+14,b.y+74,b.w-28,11,skyBlue);
+    }
+    void drawSkillTooltip(Graphics& g,const std::wstring& skill) const {
+        if(skill.empty())return;
+        auto it=talentInfo.find(skill);
+        std::wstring sum=(it!=talentInfo.end() && !it->second.summary.empty())?it->second.summary:L"暂无招式说明。";
+        std::wstring evo=(it!=talentInfo.end())?it->second.evo:L"";
+        Box b{472,212,348,evo.empty()?108:136};
+        pill(g,b,0xf6111927,mint);
+        spark(g,b.x+16,b.y+18,5,mint);
+        text(g,skill+L"  （固有技能）",b.x+27,b.y+9,b.w-40,14,mint,true);
+        Font f(L"Microsoft YaHei",12.5f,FontStyleRegular,UnitPixel);
+        SolidBrush brush{Color(white)};
+        StringFormat fmt;fmt.SetTrimming(StringTrimmingEllipsisCharacter);
+        g.DrawString(sum.c_str(),-1,&f,RectF(REAL(b.x+14),REAL(b.y+33),REAL(b.w-28),50.f),&fmt,&brush);
+        if(!evo.empty()){
+            SolidBrush gb{Color(gold)};
+            Font fb(L"Microsoft YaHei",12.f,FontStyleBold,UnitPixel);
+            g.DrawString(evo.c_str(),-1,&fb,RectF(REAL(b.x+14),REAL(b.y+86),REAL(b.w-28),26.f),&fmt,&gb);
+        }
+        text(g,L"点击技能反查自带此技能的全部怪物",b.x+14,b.y+b.h-21,b.w-28,11,skyBlue);
     }
 };
 }

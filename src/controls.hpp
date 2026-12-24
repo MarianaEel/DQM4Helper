@@ -144,7 +144,7 @@ struct Controls {
         int plants=1;showPlants=(in>>plants)?(plants!=0):true;
     }
     int view=0,rankFilter=0,familyFilter=0,sortMode=0;
-    bool filterOpen=false,treeView=true;
+    bool filterOpen=false,treeView=true,hoverSkill=false;
     std::wstring hoverTrait;
     int activeDexFilters() const { return (view!=0)+(rankFilter!=0)+(familyFilter!=0)+(sortMode!=0); }
     Species selected=0,routeTarget=0;
@@ -296,9 +296,9 @@ struct Controls {
             return;
         }
         if(action==close){dismiss();return;}
-        if(action>=nearby && action<=settings){tab=action;page=0;cursor=-1;selected=0;filterOpen=false;hoverTrait.clear();trail.clear();infoPage=0;infoMode=attributes;}
-        if(action==filter){filterOpen=!filterOpen;hoverTrait.clear();cursor=-1;}
-        if(action==toggleTree){treeView=!treeView;hoverTrait.clear();cursor=-1;}
+        if(action>=nearby && action<=settings){tab=action;page=0;cursor=-1;selected=0;filterOpen=false;hoverTrait.clear();hoverSkill=false;trail.clear();infoPage=0;infoMode=attributes;}
+        if(action==filter){filterOpen=!filterOpen;hoverTrait.clear();hoverSkill=false;cursor=-1;}
+        if(action==toggleTree){treeView=!treeView;hoverTrait.clear();hoverSkill=false;cursor=-1;}
         if(action==selectRouteTarget && id && book.entries.contains(id)){routeTarget=id;cursor=-1;}
         if(action>=setStatus && action<setStatus+5){view=action-setStatus;page=0;}
         if(action>=setRank && action<setRank+10){int r=action-setRank;rankFilter=(rankFilter==r && r!=0)?0:r;page=0;}
@@ -827,7 +827,7 @@ struct Controls {
                 text(g,L"在图鉴加入愿望后可查看配种路线",484,378,274,14,soft);
             }else{
                 if(infoId!=showId){infoId=showId;infoPage=0;}
-                art.draw(g,book,showId,infoMode==attributes,hoverTrait);
+                art.draw(g,book,showId,infoMode==attributes,hoverTrait,hoverSkill);
                 if(book.entries.contains(showId)){
                     auto& e=book.entries.at(showId);
                     if(infoMode==habitats){
@@ -888,7 +888,9 @@ struct Controls {
             else text(g,L"头像  ·  仅本地",706,584,126,13,soft,true);
         }
         text(g,saveError?L"设置写入失败，请检查助手目录权限。":(tab==routes?L"数量齐仅指库存，配种前请核对等级、加值与血统":selected?L"固定后优先按此配方规划   ·   取消固定恢复自动选择":L"Tab 切栏   ·   方向键选择   ·   Enter 确认   ·   F10 返回"),25,584,670,13,saveError?gold:soft);
-        if(!hoverTrait.empty() && tab!=medals && tab!=settings && !(tab==dex && filterOpen) && !(tab==routes && treeView) && infoMode==attributes)
+        if(hoverSkill && !art.skillHitName.empty() && tab!=medals && tab!=settings && !(tab==dex && filterOpen) && !(tab==routes && treeView))
+            art.drawSkillTooltip(g,art.skillHitName);
+        else if(!hoverTrait.empty() && tab!=medals && tab!=settings && !(tab==dex && filterOpen) && !(tab==routes && treeView) && infoMode==attributes)
             art.drawTraitTooltip(g,hoverTrait);
         Pen grip{Color(0xff526885),1.3f};
         for(int k=0;k<3;++k)g.DrawLine(&grip,width-6-k*4,height-3,width-3,height-6-k*4);
@@ -969,7 +971,7 @@ struct Controls {
             return 0;
         case WM_MOUSELEAVE:
             c->trackingMouse=false;
-            if(c->hover!=-1 || !c->hoverTrait.empty()){c->hover=-1;c->hoverTrait.clear();InvalidateRect(h,nullptr,FALSE);}
+            if(c->hover!=-1 || !c->hoverTrait.empty() || c->hoverSkill){c->hover=-1;c->hoverTrait.clear();c->hoverSkill=false;InvalidateRect(h,nullptr,FALSE);}
             return 0;
         case WM_MOUSEMOVE:case WM_LBUTTONDOWN:{
             if(msg==WM_MOUSEMOVE && !c->trackingMouse){
@@ -1011,14 +1013,19 @@ struct Controls {
             for(auto& [tb,tn]:c->art.traitHits){
                 if(x>=tb.x && x<tb.x+tb.w && y>=tb.y && y<tb.y+tb.h){overTrait=tn;break;}
             }
-            if(msg==WM_LBUTTONDOWN && !overTrait.empty()){
+            auto sb=c->art.skillHit;
+            bool overSkill=!c->art.skillHitName.empty() && sb.w>0 && x>=sb.x && x<sb.x+sb.w && y>=sb.y && y<sb.y+sb.h;
+            if(msg==WM_LBUTTONDOWN && (overSkill || !overTrait.empty())){
+                std::wstring term=overSkill?c->art.skillHitName:overTrait;
                 c->tab=dex;c->selected=0;c->filterOpen=false;c->page=0;c->cursor=-1;c->locked=false;c->previewId=0;
-                c->query=overTrait;c->hoverTrait.clear();
-                if(c->search){c->restoringQuery=true;c->searchTab=dex;SetWindowTextW(c->search,overTrait.c_str());c->restoringQuery=false;}
+                c->query=term;c->hoverTrait.clear();c->hoverSkill=false;
+                if(c->search){c->restoringQuery=true;c->searchTab=dex;SetWindowTextW(c->search,term.c_str());c->restoringQuery=false;}
                 c->populate();InvalidateRect(h,nullptr,FALSE);UpdateWindow(h);
                 return 0;
             }
-            if(hit!=c->hover || overTrait!=c->hoverTrait){c->hover=hit;c->hoverTrait=overTrait;InvalidateRect(h,nullptr,FALSE);}
+            if(hit!=c->hover || overTrait!=c->hoverTrait || overSkill!=c->hoverSkill){
+                c->hover=hit;c->hoverTrait=overTrait;c->hoverSkill=overSkill;InvalidateRect(h,nullptr,FALSE);
+            }
             return 0;
         }
         case WM_PAINT:{
