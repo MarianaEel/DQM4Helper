@@ -36,15 +36,15 @@ function Find-DqmSteamApps {
             if(Test-Path -LiteralPath (Join-Path $apps 'appmanifest_3681610.acf') -PathType Leaf){return $apps}
         }
     }
-    return 'M:\SteamLibrary\steamapps'
+    throw '未找到 Steam 游戏库。请确认已通过 Steam 安装 DQM4，或设置环境变量 DQM4_STEAMAPPS 指向包含 appmanifest_3681610.acf 的 steamapps 目录。'
 }
 $steam=if($Mode -eq 'Test'){$root}else{Find-DqmSteamApps}
 $game=Join-Path $steam 'common\DRAGON QUEST MONSTERS ４\DragonQuestMonsters4\Binaries\Win64'
 $exe=Join-Path $game 'DragonQuestMonsters4-Win64-Shipping.exe'
 $file=Join-Path $game 'winhttp.dll'
 $module=Join-Path $root 'build\field\winhttp.dll'
-$digest='DA0426FCBDCF4CCBD874110C40726B34B371857A76C7896E1A4C14B03E4E5A83'
-$previousDigests=@('8793BCFA455B8F55429DA347E2003C74CEB8DB74BD6540F7932181EB4CA77A73','AA5418369A8279A1AB5A3A520511F478CA1913602E9DE75A5CD6A9C29439F7BB','F8C3209A8DCAC09BE1B057FB8B29F29E45EDD9EEA2797FBDD69E12F5A3C4F8D0','654CC259658EE36CCD124A64962A0D4F3281671483D75AE769DB41537715111E')
+$digest='7DDA9ECC15E647F33ADEB699A56DC9A272C14076255D877ED12980BC88829F67'
+$previousDigests=@('DA0426FCBDCF4CCBD874110C40726B34B371857A76C7896E1A4C14B03E4E5A83','8793BCFA455B8F55429DA347E2003C74CEB8DB74BD6540F7932181EB4CA77A73','AA5418369A8279A1AB5A3A520511F478CA1913602E9DE75A5CD6A9C29439F7BB','F8C3209A8DCAC09BE1B057FB8B29F29E45EDD9EEA2797FBDD69E12F5A3C4F8D0','654CC259658EE36CCD124A64962A0D4F3281671483D75AE769DB41537715111E')
 $owner=Join-Path $root 'build\session-owner.txt'
 function Get-DqmGame {
     Get-Process -Name 'DragonQuestMonsters4*' -ErrorAction SilentlyContinue
@@ -66,6 +66,9 @@ function Test-DqmResident {
 }
 function Install-DqmResident {
     if(Get-DqmGame){throw '请先完全退出游戏，再安装或修复。'}
+    if((Test-Path -LiteralPath $file) -and !(Test-DqmOwner) -and (Test-DqmOwner -Previous)){
+        Remove-Item -LiteralPath $file
+    }
     Add-DqmTest
     Set-Content -LiteralPath $owner -Value "$file|$digest|resident" -Encoding UTF8
     if(!(Test-DqmOwner) -or !(Test-DqmResident)){throw '常驻安装检查失败。'}
@@ -147,11 +150,16 @@ if((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne 'F9D52327658BADC3
 if((Get-FileHash -LiteralPath $module -Algorithm SHA256).Hash -ne $digest){throw '提供端校验失败。'}
 if((Test-Path -LiteralPath $file) -and !(Test-DqmOwner)){
     if(Test-DqmOwner -Previous){
-        Write-Host '检测到本项目上版模块。请保存后正常退出游戏，等待旧启动器清理。若仍残留，请运行移除测试模块。' -ForegroundColor Yellow
-        if($Mode -eq 'Check'){Publish-DqmStage 'legacy';return}
-        throw '旧模块尚未清理，未覆盖。'
+        if($Mode -eq 'Install'){
+            Write-Host '检测到本项目上版常驻模块，将在安装时自动替换为新版。' -ForegroundColor Cyan
+        }else{
+            Write-Host '检测到本项目上版模块。请保存后正常退出游戏，并在「插件管理」点击修复常驻或卸载模块。' -ForegroundColor Yellow
+            if($Mode -eq 'Check'){Publish-DqmStage 'legacy';return}
+            throw '旧模块尚未清理，未覆盖。'
+        }
+    }else{
+        throw '游戏目录已有其他同名文件，已停止。'
     }
-    throw '游戏目录已有其他同名文件，已停止。'
 }
 Write-Host '本机版本及模块文件检查通过。' -ForegroundColor Green
 if($Mode -eq 'Check'){

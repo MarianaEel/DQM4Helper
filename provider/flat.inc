@@ -21,9 +21,28 @@ static std::unordered_set<void*> g_inited;
 static thread_local bool g_inOverride=false;
 static std::atomic<bool> g_wantFlat{false};
 static std::atomic<bool> g_appliedFlat{false};
+static constexpr int kFastSlots=4;
+static std::atomic<void*> g_fastInsts[kFastSlots]{};
+static std::atomic<bool> g_fastOverflow{false};
 static HANDLE g_mapFile=nullptr;
 static volatile uint32_t* g_mapView=nullptr;
 static uint64_t g_lastOpenTry=0;
+
+static void syncFastSlotsLocked(){
+    int i=0;
+    for(auto& [ptr,_]:g_insts){
+        if(i<kFastSlots)g_fastInsts[i++].store(ptr,std::memory_order_relaxed);
+    }
+    bool over=int(g_insts.size())>kFastSlots;
+    for(;i<kFastSlots;++i)g_fastInsts[i].store(nullptr,std::memory_order_relaxed);
+    g_fastOverflow.store(over,std::memory_order_release);
+}
+static bool isTrackedFast(void* inst){
+    if(!inst)return false;
+    if(g_fastOverflow.load(std::memory_order_acquire))return true;
+    for(int i=0;i<kFastSlots;++i)if(g_fastInsts[i].load(std::memory_order_relaxed)==inst)return true;
+    return false;
+}
 
 static bool isCurveParam(const std::wstring& n){
     return n==L"TotalOffsetMultiplier" || n==L"CurveCoefficient" || n==L"CurveCoefficientMin" ||
@@ -70,6 +89,7 @@ static bool registerInstLocked(void* inst){
     int32_t idx=-1,ser=0;uint64_t fn=0,cn=0;
     if(!readInstMeta(inst,&idx,&ser,&fn,&cn))return false;
     g_insts[inst]={inst,idx,ser,fn,cn};
+    syncFastSlotsLocked();
     return true;
 }
 static bool readScalarArray(void* col,FCollectionScalarParameter** outArr,int32_t* outNum){
@@ -154,14 +174,16 @@ static void sync(){
     std::vector<void*> list;
     {
         std::lock_guard<std::mutex> lock(g_mtx);
+        bool evicted=false;
         for(auto it=g_insts.begin();it!=g_insts.end();){
             if(!instAlive(it->second)){
                 g_vanilla.erase(it->first);g_inited.erase(it->first);
-                it=g_insts.erase(it);
+                it=g_insts.erase(it);evicted=true;
             }else{
                 list.push_back(it->first);++it;
             }
         }
+        if(evicted)syncFastSlotsLocked();
     }
     for(void* inst:list)applyTo(inst,want);
 }
@@ -181,7 +203,7 @@ static bool __fastcall hookSetScalar(void* inst,uint64_t fn,float val){
 }
 static bool __fastcall hookGetScalar(void* inst,uint64_t fn,float* outVal){
     bool ok=g_OrigGetScalar(inst,fn,outVal);
-    if(!ok || !inst || !outVal || g_inOverride)return ok;
+    if(!ok || !inst || !outVal || g_inOverride || !isTrackedFast(inst))return ok;
     std::lock_guard<std::mutex> lock(g_mtx);
     auto it=g_vanilla.find(inst);
     if(it!=g_vanilla.end()){

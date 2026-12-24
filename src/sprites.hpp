@@ -73,7 +73,7 @@ public:
             int pointer=std::clamp((anchor/12)*12,12,b.w-12);
             auto stamp=style+std::to_wstring(c.actor.species)+L"/"+std::to_wstring(c.target)+L"/"+
                 std::to_wstring(c.owned.value_or(-1))+L"/"+std::to_wstring(c.actor.level.value_or(0))+
-                L"/"+std::to_wstring(pointer)+L"/"+std::to_wstring(above+2*c.uncollected+4*c.unknown+8*c.detailed+16*c.candidate+32*c.medal)+wide(c.actor.label);
+                L"/"+std::to_wstring(pointer)+L"/"+std::to_wstring(above+2*c.uncollected+4*c.unknown+8*c.detailed+16*c.candidate+32*c.medal+64*c.container+128*c.plant)+wide(c.actor.label);
             int dy=above?2:24;
             cards[i]->place(batch,position(b.x-2,b.y-dy),{0,0,b.w+4,b.h+26},scale,opacity,stamp,
                 [&](Graphics& g){
