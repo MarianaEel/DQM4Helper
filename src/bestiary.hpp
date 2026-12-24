@@ -44,10 +44,11 @@ inline constexpr MedalSpot spots[]={
 inline bool medalCandidate(Species id){return id==Book::offset+20 || id==Book::offset+292 || id==Book::offset+304 || id==Book::offset+370;}
 struct Profiles {
     struct Stats {int cap[6]{};std::wstring traits[6];};
-    struct TalentInfo { std::wstring summary, evo; };
+    struct TalentInfo { std::wstring name, summary, evo; std::vector<Species> owners; };
     std::map<Species,Stats> profiles;
     std::map<Species,std::wstring> innateSkill;
     std::map<std::wstring,TalentInfo> talentInfo;
+    std::vector<std::wstring> talentOrder;
     std::map<std::wstring,std::wstring> traitDesc;
     std::vector<std::pair<Box,std::wstring>> traitHits;
     Box skillHit{};
@@ -240,6 +241,7 @@ struct Profiles {
             innateSkill[sid+Book::offset]=wide(line.substr(tab+1));
         }
         talentInfo.clear();
+        talentOrder.clear();
         std::ifstream tlin(data/L"talents.tsv");
         for(std::string line;std::getline(tlin,line);){
             auto t1=line.find('\t');
@@ -251,7 +253,11 @@ struct Profiles {
             std::wstring evo=wide(line.substr(t2+1));
             if(sum==L"-")sum.clear();
             if(evo==L"-")evo.clear();
-            talentInfo[name]={std::move(sum),std::move(evo)};
+            if(!talentInfo.contains(name))talentOrder.push_back(name);
+            talentInfo[name]={name,std::move(sum),std::move(evo),{}};
+        }
+        for(auto& [sid,sname]:innateSkill){
+            if(auto it=talentInfo.find(sname);it!=talentInfo.end())it->second.owners.push_back(sid);
         }
         refreshCacheCount();
     }

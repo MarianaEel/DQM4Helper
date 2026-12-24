@@ -135,7 +135,7 @@ sealed partial class Journal : Form {
         ClientSize=new Size(900,612);DoubleBuffered=true;
         Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         LoadArt(initial=="--preview-fallback");
-        ActionButton("显示设置",590,12,105,36,"settings",delegate{OpenPage(7);});
+        ActionButton("显示设置",590,12,105,36,"settings",delegate{OpenPage(8);});
         manage=ActionButton("插件管理",701,12,105,36,"manage",delegate{SetPage(!maintenance);});
         ActionButton("最小化",813,12,36,36,"min",delegate{WindowState=FormWindowState.Minimized;});
         ActionButton("关闭",852,12,36,36,"close",delegate{Close();});
@@ -151,10 +151,10 @@ sealed partial class Journal : Form {
         summary=Caption("",506,346,366,36,14,Soft,false);
         summary.TextAlign=ContentAlignment.MiddleRight;
         book=ActionButton("怪物图鉴",26,395,160,141,"dex",delegate{OpenPage(3);});
-        ActionButton("配种路线",198,395,160,141,"route",delegate{OpenPage(5);});
-        ActionButton("愿望单",370,395,160,141,"wish",delegate{OpenPage(4);});
+        ActionButton("配种路线",198,395,160,141,"route",delegate{OpenPage(6);});
+        ActionButton("愿望单",370,395,160,141,"wish",delegate{OpenPage(5);});
         ActionButton("我的牧场",542,395,160,141,"farm",delegate{OpenPage(2);});
-        ActionButton("小徽章",714,395,160,141,"medal",delegate{OpenPage(6);});
+        ActionButton("小徽章",714,395,160,141,"medal",delegate{OpenPage(7);});
         module=Caption("",738,563,134,36,14,Gold,true);
         module.TextAlign=ContentAlignment.MiddleRight;
         install=ActionButton("安装插件",52,189,180,45,"install",delegate{

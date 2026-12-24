@@ -136,8 +136,12 @@ int main(){
         press(555,510);assert(!c.notifyMedals);
         press(390,200);assert(!c.tracked);
         c.readMedals();assert(!c.notifyMedals && !c.tracked);
-        press(120,105);assert(c.tab==Controls::dex && c.ids.size()==580);
-        press(335,105);assert(c.tab==Controls::medals && c.ids.size()==10);
+        press(105,105);assert(c.tab==Controls::dex && c.ids.size()==580);
+        press(160,105);assert(c.tab==Controls::skills && c.skillIds.size()==318);
+        c.skillQuery=L"混沌术士";c.populate();assert(c.skillIds.size()>=1);
+        render(L"build/skills.png");
+        c.skillQuery.clear();c.populate();
+        press(350,105);assert(c.tab==Controls::medals && c.ids.size()==10);
         renderButtons();c.navigate(VK_DOWN);c.navigate(VK_DOWN);c.navigate(VK_RETURN);
         assert(c.tracked==5);
         assert(medalCandidate(10020) && medalCandidate(10292) && medalCandidate(10304) && medalCandidate(10370) && !medalCandidate(10282) && !medalCandidate(10097));

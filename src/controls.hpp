@@ -33,9 +33,9 @@ struct Options {
 
 struct Controls {
     static constexpr int width=856,height=616,perPage=5;
-    enum {close=1,nearby,dex,goals,routes,medals,settings,prev,next,mode=10,size=20,alpha=30,side=40,list=50,display,flatWorldToggle,
+    enum {close=1,nearby,dex,skills,goals,routes,medals,settings,prev,next,mode=10,size=20,alpha=30,side=40,list=50,display,flatWorldToggle,
           reset=60,filter,detail,prefer,prioritize,chooseRecipe,inspectRecipe,spotFilter,trackSpot,alert,inc=70,dec,remove,wikiToggle,bulkCache,attributes,habitats,uses,moreInfo,jump,findPlace,onlyPots,cycleContainers,togglePlants,focusMedals,
-          setStatus=100,setRank=110,setFamily=130,setSort=150,clearDexFilter=160,toggleTree=161,selectRouteTarget=162};
+          setStatus=100,setRank=110,setFamily=130,setSort=150,clearDexFilter=160,toggleTree=161,selectRouteTarget=162,skillFilterBtn=163,searchSkillOwners=164};
     struct Hit {Box rect;int action;Species id;};
     std::vector<Hit> hits;
     std::filesystem::path directory;
@@ -143,12 +143,13 @@ struct Controls {
         int saved=1;containerMode=(in>>saved && saved>=0 && saved<=2)?saved:1;
         int plants=1;showPlants=(in>>plants)?(plants!=0):true;
     }
-    int view=0,rankFilter=0,familyFilter=0,sortMode=0;
+    int view=0,rankFilter=0,familyFilter=0,sortMode=0,skillFilter=0,previewSkill=0;
     bool filterOpen=false,treeView=true,hoverSkill=false;
     std::wstring hoverTrait;
     int activeDexFilters() const { return (view!=0)+(rankFilter!=0)+(familyFilter!=0)+(sortMode!=0); }
     Species selected=0,routeTarget=0;
-    std::wstring query,spotQuery;
+    std::wstring query,spotQuery,skillQuery;
+    std::vector<int> skillIds;
     int searchTab=0;
     bool restoringQuery=false;
     HWND search=nullptr;
@@ -172,11 +173,13 @@ struct Controls {
         const auto& snap=frozen?*frozen:empty;
         book.refresh(snap,pins);
         if(search){
-            const bool searchable=(tab==dex || tab==medals) && !selected;
+            const bool searchable=(tab==dex || tab==medals || tab==skills) && !selected;
             if(searchable && searchTab!=tab){
                 restoringQuery=true;searchTab=tab;
-                SetWindowTextW(search,(tab==medals?spotQuery:query).c_str());
-                SendMessageW(search,0x1501,TRUE,reinterpret_cast<LPARAM>(tab==medals?L"搜索地点、容器   Ctrl+F":L"名字、地点、特性  空格组合"));
+                const auto& curQ=tab==medals?spotQuery:tab==skills?skillQuery:query;
+                SetWindowTextW(search,curQ.c_str());
+                const wchar_t* cue=tab==medals?L"搜索地点、容器   Ctrl+F":tab==skills?L"搜索技能名、招式、合成   Ctrl+F":L"名字、地点、特性  空格组合";
+                SendMessageW(search,0x1501,TRUE,reinterpret_cast<LPARAM>(cue));
                 restoringQuery=false;
             }
             ShowWindow(search,searchable?SW_SHOWNOACTIVATE:SW_HIDE);
@@ -208,6 +211,28 @@ struct Controls {
                     });
                 }
             }
+        }else if(tab==skills){
+            skillIds.clear();
+            for(int i=0;i<int(art.talentOrder.size());++i){
+                const auto& tn=art.talentOrder[i];
+                const auto& ti=art.talentInfo.at(tn);
+                if(skillFilter==1 && ti.evo.empty())continue;
+                if(skillFilter==2 && ti.owners.empty())continue;
+                if(!skillQuery.empty()){
+                    std::wistringstream words(skillQuery);
+                    bool ok=true;
+                    for(std::wstring term;words>>term;){
+                        if(tn.find(term)==std::wstring::npos && ti.summary.find(term)==std::wstring::npos && ti.evo.find(term)==std::wstring::npos){
+                            ok=false;break;
+                        }
+                    }
+                    if(!ok)continue;
+                }
+                skillIds.push_back(i);
+            }
+            ids.resize(skillIds.size());
+            if(skillIds.empty())previewSkill=-1;
+            else if(std::find(skillIds.begin(),skillIds.end(),previewSkill)==skillIds.end())previewSkill=skillIds.front();
         }else if(tab==routes)ids.resize(book.lines.size());
 
         if(tab==medals)for(Species i=0;i<std::size(spots);++i){
@@ -300,6 +325,13 @@ struct Controls {
         if(action==filter){filterOpen=!filterOpen;hoverTrait.clear();hoverSkill=false;cursor=-1;}
         if(action==toggleTree){treeView=!treeView;hoverTrait.clear();hoverSkill=false;cursor=-1;}
         if(action==selectRouteTarget && id && book.entries.contains(id)){routeTarget=id;cursor=-1;}
+        if(action==skillFilterBtn){skillFilter=(skillFilter+1)%3;page=0;cursor=-1;}
+        if(action==searchSkillOwners && previewSkill>=0 && previewSkill<int(art.talentOrder.size())){
+            std::wstring term=art.talentOrder[previewSkill];
+            tab=dex;selected=0;filterOpen=false;page=0;cursor=-1;locked=false;previewId=0;
+            query=term;hoverTrait.clear();hoverSkill=false;
+            if(search){restoringQuery=true;searchTab=dex;SetWindowTextW(search,term.c_str());restoringQuery=false;}
+        }
         if(action>=setStatus && action<setStatus+5){view=action-setStatus;page=0;}
         if(action>=setRank && action<setRank+10){int r=action-setRank;rankFilter=(rankFilter==r && r!=0)?0:r;page=0;}
         if(action>=setFamily && action<setFamily+9){int f=action-setFamily;familyFilter=(familyFilter==f && f!=0)?0:f;page=0;}
@@ -366,10 +398,10 @@ struct Controls {
     void navigate(WORD key){
 
         if(key==VK_PRIOR || key==VK_NEXT){
-            act(nearby+(tab-nearby+(key==VK_NEXT?1:5))%6);
+            act(nearby+(tab-nearby+(key==VK_NEXT?1:6))%7);
             return;
         }
-        constexpr int first=7;
+        constexpr int first=8;
         const int end=int(hits.size());
         if(end<=first)return;
         hover=-1;locked=false;
@@ -409,7 +441,7 @@ struct Controls {
         crestIcon(g,41,31,19);
         text(g,L"原野手记",68,14,109,22,white,true);
         text(g,L"DQM4   /   COMPANION",171,22,153,11,soft,true);
-        if((tab==dex && !selected) || tab==medals){
+        if((tab==dex && !selected) || tab==medals || tab==skills){
             bool searchFocused=search && GetFocus()==search;
             pill(g,{24,139,246,38},panelBlue,searchFocused?gold:edgeBlue);
             Pen glass{Color(searchFocused?gold:soft),1.5f};g.DrawEllipse(&glass,37,150,12,12);g.DrawLine(&glass,47,161,52,166);
@@ -463,13 +495,14 @@ struct Controls {
         text(g,offline?(stockStamp.empty()?L"离线    /    库存待核":stockStamp):L"库存快照    "+std::to_wstring(known)+L"  /  "+std::to_wstring(book.entries.size()),535,20,201,13,soft);
 
         button({707,13,128,36},offline?L"关闭    ×":L"F10   返回游戏",close);
-        button({24,84,60,42},offline?L"牧场":L"附近",nearby,tab==nearby);
-        button({86,84,68,42},L"图鉴",dex,tab==dex);
-        button({156,84,81,42},L"愿望 "+std::to_wstring(pins.counts.size()),goals,tab==goals);
-        button({239,84,61,42},L"路线",routes,tab==routes);
-        button({302,84,75,42},L"小徽章",medals,tab==medals);
-        button({379,84,59,42},L"设置",settings,tab==settings);
-        int active=cursor>=7?cursor:hover;
+        button({24,84,52,42},offline?L"牧场":L"附近",nearby,tab==nearby);
+        button({78,84,54,42},L"图鉴",dex,tab==dex);
+        button({134,84,54,42},L"技能",skills,tab==skills);
+        button({190,84,72,42},L"愿望 "+std::to_wstring(pins.counts.size()),goals,tab==goals);
+        button({264,84,54,42},L"路线",routes,tab==routes);
+        button({320,84,66,42},L"小徽章",medals,tab==medals);
+        button({388,84,52,42},L"设置",settings,tab==settings);
+        int active=cursor>=8?cursor:hover;
         if(tab!=settings)for(int i=0;i<4 && page*perPage+i+1<int(ids.size());++i)
             rule(g,28,249+i*66,406,0xff243348);
         if(tab==medals){
@@ -509,6 +542,33 @@ struct Controls {
             text(g,L"宝箱怪、食人箱、恶魔罐、罐子怪",480,460,328,13,soft);
             button({482,492,152,40},notifyMedals?L"掉落提醒   开":L"掉落提醒   关",alert,notifyMedals);
             if(!offline)button({644,492,163,40},medalFocus?L"显示全部目标":L"只看徽章",focusMedals,medalFocus);
+        }else if(tab==skills){
+            static const wchar_t* sfilters[]={L"全部技能",L"合成/进化",L"怪物自带"};
+            if(!search)text(g,skillQuery.empty()?L"搜索技能名、招式、合成   Ctrl+F":skillQuery,60,146,207,14,soft);
+            button({282,139,156,38},std::wstring(sfilters[skillFilter])+L"  "+std::to_wstring(skillIds.size())+L"  ›",skillFilterBtn);
+            if(skillIds.empty())text(g,L"未找到符合条件的技能",42,267,395,16,soft);
+            int rowFocus=previewSkill;
+            if(page*perPage<int(skillIds.size())){
+                bool onPage=false;
+                for(int j=page*perPage;j<std::min(int(skillIds.size()),page*perPage+perPage);++j)
+                    if(skillIds[j]==rowFocus){onPage=true;break;}
+                if(!onPage)rowFocus=skillIds[page*perPage];
+            }
+            for(int i=0;i<perPage && page*perPage+i<int(skillIds.size());++i){
+                int tidx=skillIds[page*perPage+i],y=196+66*i;
+                const auto& tn=art.talentOrder[tidx];
+                const auto& ti=art.talentInfo.at(tn);
+                if(rowFocus==tidx)pill(g,{23,y-8,420,60},0xff223248,0xff56708c);
+                bool hasEvo=!ti.evo.empty();
+                text(g,tn,32,y,290,16,white,true);
+                text(g,hasEvo?ti.evo:(ti.summary.empty()?L"暂无说明":ti.summary),32,y+25,310,13,hasEvo?gold:soft);
+                if(!ti.owners.empty()){
+                    text(g,std::to_wstring(ti.owners.size())+L" 只自带",354,y+12,82,13,mint,true);
+                }else if(hasEvo){
+                    pill(g,{356,y+8,74,26},0xff2c2920,gold);
+                    text(g,L"合成/进化",363,y+13,64,12,gold,true);
+                }
+            }
         }else if(tab==dex || tab==routes){
             static const wchar_t* filters[]={L"全部",L"未收集",L"持有",L"缺料",L"未知"};
             static const wchar_t* prefs[]={L"均衡",L"少配种",L"少招募",L"优先驯服"};
@@ -667,14 +727,54 @@ struct Controls {
         }
         if(tab!=medals){
             Species showId=selected;
-            if(!showId && !locked && active>=7 && active<int(hits.size()) && book.entries.contains(hits[active].id))showId=hits[active].id;
+            if(!showId && !locked && active>=8 && active<int(hits.size()) && book.entries.contains(hits[active].id))showId=hits[active].id;
             if(!showId && previewId && std::find(ids.begin(),ids.end(),previewId)!=ids.end())showId=previewId;
             if(!showId && int(ids.size())>page*perPage)showId=ids[page*perPage];
             if(!showId && tab==routes && !book.links.empty()){
                 auto link=book.links.lower_bound(size_t(page*perPage));
                 showId=(link==book.links.end()?book.links.begin():link)->second;
             }
-            if(tab==dex && !selected && filterOpen){
+            if(tab==skills){
+                Profiles::backdrop(g,0xff265359);
+                if(previewSkill>=0 && previewSkill<int(art.talentOrder.size())){
+                    const auto& tn=art.talentOrder[previewSkill];
+                    const auto& ti=art.talentInfo.at(tn);
+                    text(g,ti.owners.empty()?L"合成 / 进化技能":L"固有技能   ·   "+std::to_wstring(ti.owners.size())+L" 种怪物自带",480,98,330,13,ti.owners.empty()?gold:mint,true);
+                    text(g,tn,480,122,330,tn.size()>10?18:22,white,true);
+                    text(g,L"习得招式与能力加成",480,170,220,14,skyBlue,true);
+                    {
+                        Font f(L"Microsoft YaHei",13.f,FontStyleRegular,UnitPixel);
+                        SolidBrush brush{Color(white)};
+                        StringFormat fmt;fmt.SetTrimming(StringTrimmingEllipsisCharacter);
+                        std::wstring sum=ti.summary.empty()?L"暂无招式说明。":ti.summary;
+                        g.DrawString(sum.c_str(),-1,&f,RectF(480.f,196.f,334.f,94.f),&fmt,&brush);
+                    }
+                    rule(g,480,296,334);
+                    text(g,L"技能合成与进化路线",480,308,220,14,gold,true);
+                    {
+                        Font f(L"Microsoft YaHei",13.f,ti.evo.empty()?FontStyleRegular:FontStyleBold,UnitPixel);
+                        SolidBrush brush{Color(ti.evo.empty()?soft:gold)};
+                        StringFormat fmt;fmt.SetTrimming(StringTrimmingEllipsisCharacter);
+                        std::wstring evo=ti.evo.empty()?L"基础技能，暂无上位进化或合成配方。":ti.evo;
+                        g.DrawString(evo.c_str(),-1,&f,RectF(480.f,334.f,334.f,76.f),&fmt,&brush);
+                    }
+                    rule(g,480,418,334);
+                    text(g,L"自带该技能的怪物",480,430,200,14,mint,true);
+                    if(ti.owners.empty()){
+                        text(g,L"无怪物原生自带，需通过上方条件进化或合成获得。",480,460,334,13,soft);
+                    }else{
+                        int nshow=std::min(int(ti.owners.size()),4);
+                        for(int i=0;i<nshow;++i){
+                            Species oid=ti.owners[i];
+                            button({480+(i%2)*170,458+(i/2)*38,162,32},book.name(oid),jump,false,oid);
+                        }
+                        if(ti.owners.size()>4)button({668,426,146,26},L"查全部 "+std::to_wstring(ti.owners.size())+L" 只 ›",searchSkillOwners);
+                    }
+                }else{
+                    text(g,L"技能与合成库",480,113,240,20,white,true);
+                    text(g,L"在左侧搜索技能名、招式或合成材料",480,155,300,14,soft);
+                }
+            }else if(tab==dex && !selected && filterOpen){
                 Profiles::backdrop(g);
                 text(g,L"图鉴筛选与排序",480,104,220,20,white,true);
                 text(g,L"符合条件  "+std::to_wstring(ids.size())+L" / "+std::to_wstring(book.entries.size())+L" 种  ·  点击左侧怪物查看详情",480,138,340,13,gold);
@@ -909,7 +1009,7 @@ struct Controls {
             if(reinterpret_cast<HWND>(lp)==c->search){
                 if(HIWORD(wp)==EN_CHANGE && !c->restoringQuery){
                     wchar_t value[80]{};
-                    GetWindowTextW(c->search,value,80);(c->tab==medals?c->spotQuery:c->query)=value;c->previewId=0;c->locked=false;c->page=0;c->cursor=-1;
+                    GetWindowTextW(c->search,value,80);(c->tab==medals?c->spotQuery:c->tab==skills?c->skillQuery:c->query)=value;c->previewId=0;c->locked=false;c->page=0;c->cursor=-1;
                     c->populate();InvalidateRect(h,nullptr,FALSE);UpdateWindow(h);
                 }else if(HIWORD(wp)==EN_SETFOCUS || HIWORD(wp)==EN_KILLFOCUS){
                     InvalidateRect(h,nullptr,FALSE);
@@ -922,7 +1022,7 @@ struct Controls {
             case VK_ESCAPE:if(c->selected)c->act(detail);else c->dismiss();break;
             case VK_PRIOR:c->act(prev);break;
             case VK_NEXT:c->act(next);break;
-            case 0x46:if((GetKeyState(VK_CONTROL)&0x8000) && (c->tab==dex || c->tab==medals) && !c->selected)SetFocus(c->search);break;
+            case 0x46:if((GetKeyState(VK_CONTROL)&0x8000) && (c->tab==dex || c->tab==medals || c->tab==skills) && !c->selected)SetFocus(c->search);break;
             case VK_TAB:c->navigate(GetKeyState(VK_SHIFT)<0?VK_PRIOR:VK_NEXT);break;
             case VK_UP:c->navigate(VK_UP);break;
             case VK_DOWN:c->navigate(VK_DOWN);break;
@@ -988,6 +1088,13 @@ struct Controls {
                 SetCapture(h);
                 c->setCurveFromX(x);
                 return 0;
+            }
+            if(c->tab==skills && x>=24 && x<440 && y>=187 && y<517){
+                int index=c->page*perPage+(y-187)/66;
+                if(index<int(c->skillIds.size()) && c->previewSkill!=c->skillIds[index]){
+                    c->previewSkill=c->skillIds[index];InvalidateRect(h,nullptr,FALSE);
+                }
+                if(msg==WM_LBUTTONDOWN)return 0;
             }
             if(msg==WM_LBUTTONDOWN && c->tab==dex && !c->selected && x>=24 && x<271 && y>=187 && y<517){
                 if(c->filterOpen)c->filterOpen=false;

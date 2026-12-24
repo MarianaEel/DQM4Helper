@@ -61,9 +61,9 @@ int controlTest(){
     if(ui.pins.counts[1]!=3)return 12;
     click(225,107);click(260,204);
     if(ui.tab!=ui.goals || ui.pins.counts[1]!=2)return 13;
-    click(386,106);click(384,169);click(378,392);
+    click(414,106);click(384,169);click(378,392);
     if(ui.tab!=ui.settings || ui.opts.mode!=2 || ui.opts.list)return 14;
-    click(138,108);
+    click(105,108);
     if(ui.tab!=ui.dex || !IsWindowVisible(ui.search))return 16;
     SetWindowTextW(ui.search,L"史莱姆");
     if(ui.query!=L"史莱姆")return 17;
@@ -75,12 +75,12 @@ int controlTest(){
     if(ui.selected!=10029)return 22;
     click(392,202);
     if(!ui.book.chosen.contains(10029))return 23;
-    click(270,109);
+    click(290,109);
     if(ui.tab!=ui.routes || ui.book.lines.empty())return 21;
-    click(138,108);
+    click(105,108);
     SendMessageW(ui.hwnd,WM_KEYDOWN,VK_TAB,0);
-    if(ui.tab!=ui.goals || IsWindowVisible(ui.search))return 18;
-    click(342,106);click(389,203);
+    if(ui.tab!=ui.skills || !IsWindowVisible(ui.search))return 18;
+    click(350,106);click(389,203);
     if(ui.tab!=ui.medals || ui.tracked!=1)return 24;
     click(777,32);
     if(ui.opened())return 15;
