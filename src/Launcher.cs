@@ -22,20 +22,20 @@ sealed partial class Journal : Form {
     bool NeedsSetup {get{return !resident || missing;}}
     void Guide(){
         if(busy)return;
-        play.Text=missing?"修复常驻 Mod":resident?"启动游戏与助手":"安装常驻 Mod";
+        play.Text=missing?"重新安装插件":resident?"启动游戏与助手":"安装游戏插件";
         connect.Text=missing?"检查环境":resident?"连接游戏":"临时启动";
         AcceptButton=maintenance || NeedsSetup?null:play;
-        module.Text=missing?"常驻文件缺失":resident?(watching?"自动连接已开启":"已安装常驻 Mod"):"未安装常驻 Mod";
+        module.Text=missing?"插件文件缺失":resident?(watching?"自动连接已开启":"已安装游戏插件"):"未安装游戏插件";
         module.ForeColor=NeedsSetup?Gold:Color.FromArgb(121,223,194);
         Invalidate(true);
     }
     void ConfirmInstall(){
         if(busy)return;
-        if(GameId()!=0){Problem("请先保存并完全退出游戏，再安装 Mod。安装后需要重新启动游戏。");return;}
-        string message="仅限单机。安装后，从 Steam 启动游戏就能加载数据插件。\r\n\r\n"+
-            "游戏 Win64 目录会保留 winhttp.dll，可能与游戏更新或同名 Mod 冲突。可在「插件管理」中卸载。\r\n\r\n"+
+        if(GameId()!=0){Problem("请先保存并完全退出游戏，再安装插件。安装后需要重新启动游戏。");return;}
+        string message="仅限单机。安装后，直接从 Steam 启动游戏也能加载原野助手。\r\n\r\n"+
+            "游戏 Win64 目录会放置 winhttp.dll，可在「插件管理」中随时更新或卸载。\r\n\r\n"+
             "只想试一次？取消后选择「临时启动」。";
-        if(MessageBox.Show(this,message,missing?"修复常驻 Mod":"安装常驻 Mod",MessageBoxButtons.OKCancel,
+        if(MessageBox.Show(this,message,missing?"重新安装插件":resident?"更新游戏插件":"安装游戏插件",MessageBoxButtons.OKCancel,
             MessageBoxIcon.Information,MessageBoxDefaultButton.Button2)==DialogResult.OK)Begin("Install");
     }
     void Secondary(){
@@ -59,11 +59,11 @@ sealed partial class Journal : Form {
             resident=mark.EndsWith("|resident");
             missing=resident && !File.Exists(mark.Split('|')[0]);
             Guide();
-            install.Text=resident?"修复常驻":"安装常驻";
+            install.Text=resident?"更新插件":"安装插件";
             if(!resident)watching=false;
             Invalidate();
             watch.Enabled=!busy;
-            watch.Text=watching?"关闭自动连接":"托盘自动连接";
+            watch.Text=watching?"关闭自动连接":"开启自动连接";
             watch.ForeColor=resident?Paper:Soft;
             string goals=At(@"build\targets.txt"),stock=At(@"build\ranch.txt");
             int n=File.Exists(goals)?File.ReadAllLines(goals).Length:0;
@@ -85,8 +85,8 @@ sealed partial class Journal : Form {
         catch(UnauthorizedAccessException){summary.Text="无法读取本地记录";}
     }
     void Watch(){
-        if(!watching && !resident){status.ForeColor=Gold;status.Text="先安装常驻插件，才能从 Steam 启动游戏并自动连接。";return;}
-        if(!watching && missing){Problem("请先修复常驻模块。");return;}
+        if(!watching && !resident){status.ForeColor=Gold;status.Text="请先安装游戏插件，才能在从 Steam 启动游戏时自动连接。";return;}
+        if(!watching && missing){Problem("插件文件缺失，请先点击「更新插件」。");return;}
         watching=!watching;lastPid=0;RefreshHome();
         tray.Visible=watching;
         status.Text=watching?"托盘值守中。现在可以直接从 Steam 启动游戏。":"已关闭自动连接。仍可手动连接游戏。";
@@ -157,19 +157,19 @@ sealed partial class Journal : Form {
         ActionButton("小徽章",714,395,160,141,"medal",delegate{OpenPage(6);});
         module=Caption("",738,563,134,36,14,Gold,true);
         module.TextAlign=ContentAlignment.MiddleRight;
-        install=ActionButton("安装常驻",52,189,180,45,"install",delegate{
+        install=ActionButton("安装插件",52,189,180,45,"install",delegate{
             ConfirmInstall();
         });
         check=ActionButton("检查环境",246,189,180,45,"check",delegate{Begin("Check");});
-        clean=ActionButton("卸载模块",440,189,180,45,"clean",delegate{
-            if(MessageBox.Show(this,"确认卸载当前目录管理的插件？愿望、图鉴和牧场记录会保留。","卸载插件",MessageBoxButtons.OKCancel)==DialogResult.OK)Begin("Remove");
+        clean=ActionButton("卸载插件",440,189,180,45,"clean",delegate{
+            if(MessageBox.Show(this,"确认卸载当前目录管理的游戏插件？愿望、图鉴和牧场记录会保留。","卸载插件",MessageBoxButtons.OKCancel)==DialogResult.OK)Begin("Remove");
         });
         cacheArt=ActionButton("缓存怪物头像",634,189,214,45,"cache",delegate{StartPortraitCache();});
-        watch=ActionButton("托盘自动连接",52,333,215,44,"watch",delegate{Watch();});
-        shortcut=ActionButton("创建桌面直启快捷方式",52,464,215,44,"shortcut",delegate{MakeShortcut();});
+        watch=ActionButton("开启自动连接",52,333,215,44,"watch",delegate{Watch();});
+        shortcut=ActionButton("创建桌面快捷方式",52,464,215,44,"shortcut",delegate{MakeShortcut();});
         SetPage(initial=="--preview-mod");
         RefreshHome();
-        if(NeedsSetup)status.Text=missing?"常驻文件缺失，请退出游戏后修复。":"仅限单机。临时启动会在游戏退出后移除插件。离线图鉴无需安装。";
+        if(NeedsSetup)status.Text=missing?"插件文件缺失，请退出游戏后点击「更新插件」。":"仅限单机。临时启动会在游戏退出后自动清理插件；离线图鉴无需安装。";
         tray.Icon=Icon;tray.Text="原野手记";tray.DoubleClick+=delegate{Restore();};
         var menu=new ContextMenuStrip();
         menu.Items.Add("查看助手状态",null,delegate{Restore();});
@@ -276,10 +276,10 @@ sealed partial class Journal : Form {
         if(last=="finished" || (mode=="Book" && quick)){Close();return;}
         status.ForeColor=Gold;
         switch(last){
-        case "installed":SetPage(false);status.Text="安装完成。可直接启动，或在「插件管理」开启托盘自动连接。";break;
-        case "missing":status.Text="常驻文件缺失。请退出游戏后点击「修复常驻」。";break;
-        case "ready":status.Text=NeedsSetup?"版本检查通过。可安装常驻 Mod，或选择临时启动。":"版本检查通过，可启动游戏或连接已运行的游戏。";break;
-        case "legacy":status.Text="检测到旧版模块。完全退出游戏后，请点击「卸载模块」。";break;
+        case "installed":SetPage(false);status.Text="插件已安装/更新。可直接启动，或在「插件管理」开启自动连接。";break;
+        case "missing":status.Text="插件文件缺失。请退出游戏后点击「更新插件」。";break;
+        case "ready":status.Text=NeedsSetup?"版本检查通过。可安装游戏插件，或选择临时启动。":"版本检查通过，可启动游戏或连接已运行的游戏。";break;
+        case "legacy":status.Text="检测到旧版插件。完全退出游戏后，请点击「更新插件」或「卸载插件」。";break;
         case "clean":status.Text="清理完成。愿望清单和本地图鉴已保留。";break;
         case "cancelled":status.Text="已取消等待。若 Steam 仍启动游戏，请先退出再重试。";break;
         default:status.Text="图鉴已关闭，现在可以启动游戏。";break;
@@ -315,9 +315,9 @@ sealed partial class Journal : Form {
                         if((initial=="--preview" || initial=="--preview-fallback") && !window.VerifyHome())return 22;
                         if(initial=="--preview-guide"){
                             window.resident=false;window.missing=false;window.Guide();
-                            if(window.play.Text!="安装常驻 Mod" || window.connect.Text!="临时启动" || window.AcceptButton!=null)return 23;
+                            if(window.play.Text!="安装游戏插件" || window.connect.Text!="临时启动" || window.AcceptButton!=null)return 23;
                             window.resident=true;window.missing=true;window.Guide();
-                            if(window.play.Text!="修复常驻 Mod" || window.connect.Text!="检查环境")return 24;
+                            if(window.play.Text!="重新安装插件" || window.connect.Text!="检查环境")return 24;
                             window.missing=false;window.Guide();
                             if(window.connect.Text!="连接游戏" || window.AcceptButton!=window.play)return 25;
                             window.status.Text="安装完成。可直接启动，或在「插件管理」开启托盘自动连接。";

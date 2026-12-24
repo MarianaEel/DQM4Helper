@@ -113,11 +113,11 @@ sealed partial class Journal {
                 foreach(var rect in new[]{new Rectangle(26,68,848,191),new Rectangle(26,271,848,126),new Rectangle(26,409,848,126)})
                     using(var path=Round(rect.X,rect.Y,rect.Width,rect.Height,14))g.FillPath(b,path);
             }
-            LabelAt(g,"数据插件",50,84,240,40,23,Paper,true);
+            LabelAt(g,"游戏插件",50,84,240,40,23,Paper,true);
             LabelAt(g,"仅限单机  ·  操作前请完全退出游戏",535,87,325,34,14,Gold,false);
-            LabelAt(g,missing?"未找到已安装的文件。请先退出游戏，再点「修复常驻」。":resident?"已安装常驻 Mod。可从 Steam 启动游戏，再点「连接游戏」，也可开启下方自动连接。":"初次使用请先点「安装常驻」，再启动游戏。只想试用一次，可返回首页选择「临时启动」。",50,127,795,43,15,Soft,false);
+            LabelAt(g,missing?"未找到已安装的插件文件。请先退出游戏，再点「更新插件」。":resident?"已安装游戏插件。可直接从 Steam 启动游戏再点「连接游戏」，也可开启下方自动连接。":"初次使用请先点「安装插件」，再启动游戏。只想试用一次，可返回首页选「临时启动」。",50,127,795,43,15,Soft,false);
             LabelAt(g,"自动连接",51,283,205,42,18,Paper,true);
-            LabelAt(g,"开启后手记会留在托盘，等待游戏启动。需要先安装常驻插件。",293,330,560,48,14,Soft,false);
+            LabelAt(g,"开启后手记会留在托盘，等待游戏启动并自动连接（需先安装游戏插件）。",293,330,560,48,14,Soft,false);
             LabelAt(g,"桌面快捷方式",51,420,210,41,18,Paper,true);
             LabelAt(g,"双击桌面的「DQM4 原野直启」，即可同时启动游戏与助手。",293,460,560,48,14,Soft,false);
             return;
@@ -139,8 +139,8 @@ sealed partial class Journal {
             }
             if(NeedsSetup){
                 using(var shadow=new LinearGradientBrush(new Rectangle(25,185,368,150),Color.FromArgb(0,9,16,30),Color.FromArgb(199,9,16,30),90f))g.FillRectangle(shadow,26,185,366,150);
-                LabelAt(g,missing?"常驻 Mod 文件缺失":"首次使用  ·  推荐安装常驻 Mod",52,190,335,30,17,Paper,true);
-                LabelAt(g,missing?"退出游戏后修复，再从 Steam 启动。":"从 Steam 启动也能加载插件，进游戏按 F10。",52,217,336,26,13,Paper,false);
+                LabelAt(g,missing?"游戏插件文件缺失":"首次使用  ·  推荐安装游戏插件",52,190,335,30,17,Paper,true);
+                LabelAt(g,missing?"退出游戏后重新安装，再从 Steam 启动。":"直接从 Steam 启动也能加载，进游戏按 F10。",52,217,336,26,13,Paper,false);
             }
             g.Restore(save);
             using(var edge=new Pen(Color.FromArgb(110,255,213,144)))g.DrawPath(edge,path);

@@ -482,7 +482,7 @@ struct Controls {
             text(g,L"怪物掉落机会",480,437,326,14,gold,true);
             text(g,L"宝箱怪、食人箱、恶魔罐、罐子怪",480,460,328,13,soft);
             button({482,492,152,40},notifyMedals?L"掉落提醒   开":L"掉落提醒   关",alert,notifyMedals);
-            if(!offline)button({644,492,163,40},medalFocus?L"退出徽章专注":L"只看徽章目标",focusMedals,medalFocus);
+            if(!offline)button({644,492,163,40},medalFocus?L"显示全部目标":L"只看徽章",focusMedals,medalFocus);
         }else if(tab==dex || tab==routes){
             static const wchar_t* filters[]={L"全部",L"未收集",L"持有",L"缺料",L"未知"};
             static const wchar_t* prefs[]={L"均衡",L"少配种",L"少招募",L"优先驯服"};
@@ -573,9 +573,9 @@ struct Controls {
             segment(207,L"标签大小",size,opts.size,{L"小",L"标准",L"大"});
             segment(263,L"不透明度",alpha,opts.opacity,{L"65%",L"85%",L"100%"});
             segment(319,L"清单位置",side,opts.side,{L"左侧",L"右侧"});
-            text(g,L"常驻愿望清单",25,382,190,14,white,true);
+            text(g,L"屏幕愿望清单",25,382,190,14,white,true);
             button({335,375,103,36},opts.list?L"已开启":L"已关闭",list,opts.list);
-            text(g,L"原野提示总开关",25,428,190,14,white,true);
+            text(g,L"原野悬浮提示",25,428,190,14,white,true);
             button({335,421,103,36},opts.enabled?L"已开启":L"已关闭",display,opts.enabled);
             text(g,L"地面曲率",25,475,102,14,white,true);
             {
