@@ -4,9 +4,10 @@
 namespace companion::flatworld {
 struct CurveCol {
     uint64_t fname=0;
-    bool isCurve=false;
-    std::vector<std::pair<uint64_t,float>> params; // (paramFName, defaultValue)
-    std::unordered_set<uint64_t> paramSet;
+    bool isCurve=false,hasTotalMult=false;
+    struct Param { uint64_t fn; float def; int role; }; // 1=totalMult, 2=curveCoeff, 3=distantSink
+    std::vector<Param> params;
+    std::unordered_map<uint64_t,int> roles;
 };
 struct TrackedInst {
     void* ptr=nullptr;
@@ -19,8 +20,8 @@ static std::unordered_map<void*,TrackedInst> g_insts;
 static std::unordered_map<void*,std::unordered_map<uint64_t,float>> g_vanilla;
 static std::unordered_set<void*> g_inited;
 static thread_local bool g_inOverride=false;
-static std::atomic<bool> g_wantFlat{false};
-static std::atomic<bool> g_appliedFlat{false};
+static std::atomic<uint32_t> g_wantPct{100};
+static std::atomic<uint32_t> g_appliedPct{100};
 static constexpr int kFastSlots=4;
 static std::atomic<void*> g_fastInsts[kFastSlots]{};
 static std::atomic<bool> g_fastOverflow{false};
@@ -44,9 +45,19 @@ static bool isTrackedFast(void* inst){
     return false;
 }
 
-static bool isCurveParam(const std::wstring& n){
-    return n==L"TotalOffsetMultiplier" || n==L"CurveCoefficient" || n==L"CurveCoefficientMin" ||
-           n==L"AdditionalCurveCoefficientRatePerCameraHeightUnit" || n==L"DistantViewSinkDistance";
+static int curveRole(const std::wstring& n){
+    if(n==L"TotalOffsetMultiplier")return 1;
+    if(n==L"CurveCoefficient" || n==L"CurveCoefficientMin" ||
+       n==L"AdditionalCurveCoefficientRatePerCameraHeightUnit")return 2;
+    if(n==L"DistantViewSinkDistance")return 3;
+    return 0;
+}
+static float computeScaled(const CurveCol& col,int role,float orig,uint32_t pct){
+    if(pct>=100)return orig;
+    float s=float(pct)/100.f;
+    if(role==1 || role==3)return orig*s;
+    if(role==2)return pct==0?0.f:(col.hasTotalMult?orig:orig*s);
+    return orig;
 }
 static void* resolveCol(void* inst){
     if(!inst || !g_WeakGet)return nullptr;
@@ -120,14 +131,16 @@ static CurveCol* inspectLocked(void* col){
             uint64_t pfn=0;float def=0.f;
             if(!readScalarEntry(arr,i,&pfn,&def))break;
             auto pn=FNameToWString(pfn);
-            if(pn==L"TotalOffsetMultiplier" || pn==L"CurveCoefficient")info.isCurve=true;
-            if(isCurveParam(pn)){
-                info.params.push_back({pfn,def});
-                info.paramSet.insert(pfn);
+            int role=curveRole(pn);
+            if(role==1){info.isCurve=true;info.hasTotalMult=true;}
+            else if(role==2 && pn==L"CurveCoefficient")info.isCurve=true;
+            if(role){
+                info.params.push_back({pfn,def,role});
+                info.roles[pfn]=role;
             }
         }
     }
-    if(!info.isCurve){info.params.clear();info.paramSet.clear();}
+    if(!info.isCurve){info.params.clear();info.roles.clear();}
     g_cols[col]=std::move(info);
     return &g_cols[col];
 }
@@ -144,7 +157,7 @@ static bool safeGet(void* inst,uint64_t fn,float* out){
     __try { return g_OrigGetScalar(inst,fn,out); }
     __except(EXCEPTION_EXECUTE_HANDLER){ return false; }
 }
-static void applyTo(void* inst,bool flat){
+static void applyTo(void* inst,uint32_t pct){
     if(!inst || !worldValid(inst))return;
     void* col=resolveCol(inst);
     if(!col)return;
@@ -154,20 +167,20 @@ static void applyTo(void* inst,bool flat){
         auto* info=inspectLocked(col);
         if(!info || !info->isCurve)return;
         auto& van=g_vanilla[inst];
-        for(auto& [fn,def]:info->params){
-            auto vit=van.find(fn);
-            float orig=def;
+        for(auto& pm:info->params){
+            auto vit=van.find(pm.fn);
+            float orig=pm.def;
             if(vit!=van.end()){
                 orig=vit->second;
             }else{
-                float live=def;
+                float live=pm.def;
                 g_inOverride=true;
-                bool got=safeGet(inst,fn,&live);
+                bool got=safeGet(inst,pm.fn,&live);
                 g_inOverride=false;
-                orig=got?live:def;
-                van[fn]=orig;
+                orig=got?live:pm.def;
+                van[pm.fn]=orig;
             }
-            work.push_back({fn,flat?0.f:orig});
+            work.push_back({pm.fn,computeScaled(*info,pm.role,orig,pct)});
         }
     }
     if(work.empty())return;
@@ -184,13 +197,17 @@ static void pollFlag(){
         g_mapFile=OpenFileMappingW(FILE_MAP_READ,FALSE,L"Local\\DQM4.Companion.flat.1");
         if(g_mapFile)g_mapView=static_cast<volatile uint32_t*>(MapViewOfFile(g_mapFile,FILE_MAP_READ,0,0,sizeof(uint32_t)));
     }
-    if(g_mapView)g_wantFlat.store((*g_mapView)!=0,std::memory_order_relaxed);
+    if(g_mapView){
+        uint32_t v=*g_mapView;
+        if(v>100)v=100;
+        g_wantPct.store(v,std::memory_order_relaxed);
+    }
 }
 static void sync(){
     pollFlag();
-    bool want=g_wantFlat.load(std::memory_order_relaxed);
-    if(want==g_appliedFlat.load(std::memory_order_relaxed))return;
-    g_appliedFlat.store(want,std::memory_order_relaxed);
+    uint32_t want=g_wantPct.load(std::memory_order_relaxed);
+    if(want==g_appliedPct.load(std::memory_order_relaxed))return;
+    g_appliedPct.store(want,std::memory_order_relaxed);
     std::vector<void*> list;
     {
         std::lock_guard<std::mutex> lock(g_mtx);
@@ -213,10 +230,14 @@ static bool __fastcall hookSetScalar(void* inst,uint64_t fn,float val){
     if(void* col=resolveCol(inst)){
         std::lock_guard<std::mutex> lock(g_mtx);
         auto* info=inspectLocked(col);
-        if(info && info->isCurve && info->paramSet.count(fn)){
-            registerInstLocked(inst);
-            g_vanilla[inst][fn]=val;
-            if(g_wantFlat.load(std::memory_order_relaxed))out=0.f;
+        if(info && info->isCurve){
+            auto rit=info->roles.find(fn);
+            if(rit!=info->roles.end()){
+                registerInstLocked(inst);
+                g_vanilla[inst][fn]=val;
+                uint32_t pct=g_wantPct.load(std::memory_order_relaxed);
+                out=computeScaled(*info,rit->second,val,pct);
+            }
         }
     }
     return g_OrigSetScalar(inst,fn,out);
@@ -245,7 +266,8 @@ static void __fastcall hookUpdateRender(void* inst,uint8_t recreate){
     }
     g_OrigUpdateRenderState(inst,recreate);
     pollFlag();
-    if(initNow && g_wantFlat.load(std::memory_order_relaxed))applyTo(inst,true);
+    uint32_t want=g_wantPct.load(std::memory_order_relaxed);
+    if(initNow && want<100)applyTo(inst,want);
     sync();
 }
 static void install(uint8_t* setScalar,uint8_t* getScalar,uint8_t* updateRender){

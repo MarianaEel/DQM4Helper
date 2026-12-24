@@ -133,7 +133,7 @@ sealed partial class Journal {
         status.Text = "正在后台缓存怪物头像到本机…";
         ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
         Task.Run(delegate{
-            int total = entries.Count, done = 0, ok = 0;
+            int total = entries.Count, done = 0, ok = 0, added = 0;
             using(var gate = new SemaphoreSlim(4)){
                 var tasks = new List<Task>(total);
                 foreach(var kv in entries){
@@ -141,7 +141,13 @@ sealed partial class Journal {
                     tasks.Add(Task.Run(delegate{
                         gate.Wait();
                         try{
-                            if(FetchOnePortrait(id, rev, cacheDir)) Interlocked.Increment(ref ok);
+                            bool existed = HasLocalPortrait(id);
+                            if(existed){
+                                Interlocked.Increment(ref ok);
+                            }else if(FetchOnePortrait(id, rev, cacheDir)){
+                                Interlocked.Increment(ref ok);
+                                Interlocked.Increment(ref added);
+                            }
                             int cur = Interlocked.Increment(ref done);
                             if(cur == total || cur % 12 == 0){
                                 int curSnap = cur, okSnap = Volatile.Read(ref ok);
@@ -159,7 +165,7 @@ sealed partial class Journal {
                 }
                 Task.WaitAll(tasks.ToArray());
             }
-            int finalOk = Volatile.Read(ref ok);
+            int finalOk = Volatile.Read(ref ok), finalAdded = Volatile.Read(ref added), missing = total - finalOk;
             try{
                 if(!IsDisposed && IsHandleCreated)
                     BeginInvoke((Action)(()=>{
@@ -167,7 +173,7 @@ sealed partial class Journal {
                         if(cacheArt != null){ cacheArt.Enabled = !busy; cacheArt.Text = "缓存怪物头像"; }
                         status.ForeColor = finalOk > 0 ? Gold : System.Drawing.Color.FromArgb(255,166,142);
                         status.Text = finalOk > 0
-                            ? "怪物头像已缓存到本地（" + finalOk + " / " + total + "），离线图鉴和游戏内可直接使用。"
+                            ? "本地头像已就绪 " + finalOk + " / " + total + "（本次新增 " + finalAdded + " 张" + (missing > 0 ? "，" + missing + " 张源站暂缺" : "") + "）。"
                             : "头像下载失败，请检查网络连接或稍后在「插件管理」重试。";
                     }));
             }catch(ObjectDisposedException){}catch(InvalidOperationException){}

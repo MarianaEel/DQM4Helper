@@ -6,8 +6,8 @@
 namespace hud {
 using namespace dqm4::v1;
 struct Options {
-    int mode=0, size=1, opacity=2, side=1;
-    bool list=true, enabled=true, flatWorld=false;
+    int mode=0, size=1, opacity=2, side=1, curvePct=100;
+    bool list=true, enabled=true;
     float panelZoom=0.f; // 0 = auto (DPI), >0 = user-dragged scale (0.65..2.4)
     void load(const std::filesystem::path& file){
         Options candidate;
@@ -17,7 +17,8 @@ struct Options {
            && unsigned(candidate.side)<2){
             bool value;
             if(in>>value)candidate.enabled=value;
-            if(in>>value)candidate.flatWorld=value;
+            int curve=100;
+            if(in>>curve && curve>=0 && curve<=100)candidate.curvePct=curve;
             float pz=0.f;
             if(in>>pz && pz>=0.65f && pz<=2.4f)candidate.panelZoom=pz;
             *this=candidate;
@@ -25,7 +26,7 @@ struct Options {
     }
     bool save(const std::filesystem::path& file) const {
         std::ofstream out(file);
-        out<<mode<<" "<<size<<" "<<opacity<<" "<<side<<" "<<list<<" "<<enabled<<" "<<flatWorld<<" "<<panelZoom<<"\n";
+        out<<mode<<" "<<size<<" "<<opacity<<" "<<side<<" "<<list<<" "<<enabled<<" "<<curvePct<<" "<<panelZoom<<"\n";
         out.close();return bool(out);
     }
 };
@@ -41,13 +42,23 @@ struct Controls {
     Options opts;
     HANDLE flatMap=nullptr;
     volatile uint32_t* flatView=nullptr;
+    bool draggingCurve=false;
+    static constexpr int curveX0=138,curveX1=372,curveY=485;
     ~Controls(){if(flatView)UnmapViewOfFile(const_cast<uint32_t*>(flatView));if(flatMap)CloseHandle(flatMap);}
     void publishFlat(){
         if(!flatView){
             flatMap=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,sizeof(uint32_t),L"Local\\DQM4.Companion.flat.1");
             if(flatMap)flatView=static_cast<volatile uint32_t*>(MapViewOfFile(flatMap,FILE_MAP_WRITE,0,0,sizeof(uint32_t)));
         }
-        if(flatView)*flatView=opts.flatWorld?1u:0u;
+        if(flatView)*flatView=uint32_t(std::clamp(opts.curvePct,0,100));
+    }
+    void setCurveFromX(int x){
+        int pct=std::clamp(int(std::lround(100.0*(x-curveX0)/(curveX1-curveX0))),0,100);
+        if(pct!=opts.curvePct){
+            opts.curvePct=pct;
+            publishFlat();
+            if(hwnd)InvalidateRect(hwnd,nullptr,FALSE);
+        }
     }
     HWND hwnd=nullptr,game=nullptr;
     int tab=nearby,page=0,hover=-1;
@@ -310,7 +321,7 @@ struct Controls {
         } else if(action>=mode && action<=reset){
             bool resized=false;
             if(action==reset){opts={};resized=true;}
-            else if(action==flatWorldToggle)opts.flatWorld=!opts.flatWorld;
+            else if(action==flatWorldToggle)opts.curvePct=opts.curvePct==0?100:0;
             else if(action==display)opts.enabled=!opts.enabled;
             else if(action==list)opts.list=!opts.list;
             else if(action>=side)opts.side=action-side;
@@ -566,8 +577,20 @@ struct Controls {
             button({335,375,103,36},opts.list?L"已开启":L"已关闭",list,opts.list);
             text(g,L"原野提示总开关",25,428,190,14,white,true);
             button({335,421,103,36},opts.enabled?L"已开启":L"已关闭",display,opts.enabled);
-            text(g,L"原野去球面（防眩晕）",25,474,240,14,white,true);
-            button({335,467,103,36},opts.flatWorld?L"已开启":L"已关闭",flatWorldToggle,opts.flatWorld);
+            text(g,L"地面曲率",25,475,102,14,white,true);
+            {
+                int trackW=curveX1-curveX0;
+                int fillW=trackW*std::clamp(opts.curvePct,0,100)/100;
+                pill(g,{curveX0,curveY-3,trackW,6},panelBlue,edgeBlue);
+                if(fillW>0){SolidBrush fb{Color(gold)};g.FillRectangle(&fb,curveX0+1,curveY-2,std::max(2,fillW-1),4);}
+                int kx=curveX0+fillW;
+                SolidBrush kb{Color(draggingCurve?white:gold)};
+                Pen kp{Color(journalInk),2.f};
+                g.FillEllipse(&kb,kx-8,curveY-8,16,16);
+                g.DrawEllipse(&kp,kx-8,curveY-8,16,16);
+                std::wstring pctText=opts.curvePct==100?L"默认":std::to_wstring(opts.curvePct)+L"%";
+                text(g,pctText,384,475,58,14,opts.curvePct<100?gold:soft,true);
+            }
             button({26,516,114,34},L"恢复默认",reset);
             text(g,L"可拖动窗口右下角缩放面板",154,522,290,14,soft);
         }else{
@@ -781,6 +804,14 @@ struct Controls {
             c->saveError=!c->opts.save(c->directory/L"display.ini");
             return 0;
         }
+        case WM_LBUTTONUP:
+            if(c->draggingCurve){
+                c->draggingCurve=false;
+                ReleaseCapture();
+                c->saveError=!c->opts.save(c->directory/L"display.ini");
+                InvalidateRect(h,nullptr,FALSE);
+            }
+            return 0;
         case WM_MOUSELEAVE:
             c->trackingMouse=false;
             if(c->hover!=-1){c->hover=-1;InvalidateRect(h,nullptr,FALSE);}
@@ -791,6 +822,16 @@ struct Controls {
                 if(TrackMouseEvent(&tme))c->trackingMouse=true;
             }
             int x=int(GET_X_LPARAM(lp)/c->zoom),y=int(GET_Y_LPARAM(lp)/c->zoom);
+            if(c->draggingCurve){
+                c->setCurveFromX(x);
+                return 0;
+            }
+            if(msg==WM_LBUTTONDOWN && c->tab==settings && x>=curveX0-10 && x<=curveX1+10 && y>=curveY-14 && y<=curveY+14){
+                c->draggingCurve=true;
+                SetCapture(h);
+                c->setCurveFromX(x);
+                return 0;
+            }
             if(msg==WM_LBUTTONDOWN && c->tab==dex && !c->selected && x>=24 && x<271 && y>=187 && y<517){
                 c->selectRow(c->page*perPage+(y-187)/66);
                 InvalidateRect(h,nullptr,FALSE);return 0;
