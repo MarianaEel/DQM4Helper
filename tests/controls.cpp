@@ -301,8 +301,17 @@ int main(){
             assert(foundSkillLine);
             c.goalsMode=0;c.act(Controls::goals);render(L"build/goals_build.png");
             c.routeSkillIdx=0;c.treeView=true;c.act(Controls::routes);render(L"build/skill_tree.png");
+            size_t allRows=c.routeRowMap.size();
+            c.act(Controls::toggleRouteFocus);assert(c.routeFocusOnly && c.routeRowMap.size()<allRows && !c.routeRowMap.empty());
+            c.act(Controls::toggleRouteFocus);assert(!c.routeFocusOnly && c.routeRowMap.size()==allRows);
+            auto darkIdx=std::find(c.art.talentOrder.begin(),c.art.talentOrder.end(),L"黑暗爆炎ＳＰ");
+            assert(darkIdx!=c.art.talentOrder.end());
+            c.act(Controls::drillSkill,Species(darkIdx-c.art.talentOrder.begin()));
+            assert(c.skillDrillStack.size()==1 && c.skillDrillStack.back()==L"黑暗爆炎ＳＰ");
+            render(L"build/skill_tree_drill.png");
+            c.act(Controls::drillSkillBack);assert(c.skillDrillStack.empty());
             std::filesystem::remove(root/L"skills.txt");
-            std::cout<<"Skill wishlist, monster builds, skill routes and skill tree OK\n";
+            std::cout<<"Skill wishlist, monster builds, skill routes, focus filter and drill-down OK\n";
         }
         std::filesystem::remove(root/L"route.ini");
         std::cout<<"Chinese catalog, recipes, four ancestors, duplicate parents, allocation and replan OK\n";

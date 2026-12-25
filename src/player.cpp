@@ -273,6 +273,12 @@ int run(bool test,DWORD pid){
                 }
                 for(auto& [family,n]:ui.book.plan.families)
                     panel.rows.insert(panel.rows.begin(),{hud::Book::family(family),L"候选 × "+std::to_wstring(n),false});
+                int skillShown=0;
+                for(auto& [sid,sname]:ui.book.skillSources){
+                    if(ui.pins.counts.contains(sid) || ui.book.plan.missing.contains(sid))continue;
+                    if(++skillShown>3)break;
+                    panel.rows.push_back({L"技能 · "+ui.book.name(sid),sname,false});
+                }
                 std::stable_sort(panel.rows.begin(),panel.rows.end(),[](auto& a,auto& b){return a.ready<b.ready;});
                 if(ui.medalFocus){
                     panel.rows.clear();

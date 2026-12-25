@@ -65,8 +65,9 @@ sealed partial class Journal : Form {
             watch.Enabled=!busy;
             watch.Text=watching?"关闭自动连接":"开启自动连接";
             watch.ForeColor=resident?Paper:Soft;
-            string goals=At(@"build\targets.txt"),stock=At(@"build\ranch.txt");
+            string goals=At(@"build\targets.txt"),skillGoals=At(@"build\skills.txt"),stock=At(@"build\ranch.txt");
             int n=File.Exists(goals)?File.ReadAllLines(goals).Length:0;
+            if(File.Exists(skillGoals))foreach(string sl in File.ReadAllLines(skillGoals))if(sl.StartsWith("SKILL "))n++;
             string progress="牧场等待首次同步";
             if(File.Exists(stock)){
                 string[] rows=File.ReadAllLines(stock);
@@ -136,6 +137,7 @@ sealed partial class Journal : Form {
         Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         LoadArt(initial=="--preview-fallback");
         ActionButton("显示设置",590,12,105,36,"settings",delegate{OpenPage(8);});
+        updateBtn=ActionButton("检查更新",479,12,105,36,"update",delegate{OnUpdateClick();});
         manage=ActionButton("插件管理",701,12,105,36,"manage",delegate{SetPage(!maintenance);});
         ActionButton("最小化",813,12,36,36,"min",delegate{WindowState=FormWindowState.Minimized;});
         ActionButton("关闭",852,12,36,36,"close",delegate{Close();});
@@ -184,7 +186,7 @@ sealed partial class Journal : Form {
         FormClosed+=delegate{poll.Stop();tray.Visible=false;tray.Dispose();playRequest.Dispose();bookRequest.Dispose();};
         Shown+=delegate{
             if(initial=="--play" || initial=="--book"){quick=true;Begin(initial=="--play"?(GameId()!=0?"Connect":"Run"):"Book");}
-            else if(!initial.StartsWith("--preview")){MaybePromptPortraits();}
+            else if(!initial.StartsWith("--preview")){MaybePromptPortraits();CheckUpdateAsync(true);}
         };
     }
     void Restore(){Show();WindowState=FormWindowState.Normal;Activate();}

@@ -50,6 +50,8 @@ struct Book {
     std::map<Species,std::wstring> synergyNotes;
     std::map<std::string,std::pair<Species,std::wstring>> familySkillPick;
     std::map<Species,std::wstring> skillSources;
+    std::map<size_t,std::wstring> skillGoalLines;
+    std::vector<std::wstring> lineGroup;
     std::wstring nextAction,fieldHint;
     int preference=0,budget=0;
     Species priority=0;
@@ -231,18 +233,29 @@ struct Book {
         static const std::map<std::string,int> m={{"G",1},{"F",2},{"E",3},{"D",4},{"C",5},{"B",6},{"A",7},{"S",8},{"X",9}};
         return m.contains(r)?m.at(r):10;
     }
+    int ownerScore(Species oid,const Snapshot& s) const {
+        if(!entries.contains(oid))return -1;
+        const auto& e=entries.at(oid);
+        int score=0;
+        if(s.lookup(oid).owned.value_or(0)>0)score+=1000;
+        if(!e.locations.empty())score+=200;
+        score+=(12-rankScore(e.rank))*10;
+        return score;
+    }
     Species bestSkillOwner(const std::vector<Species>& owners,const Snapshot& s) const {
         Species best=0;int bestScore=-1;
         for(auto oid:owners){
-            if(!entries.contains(oid))continue;
-            const auto& e=entries.at(oid);
-            int score=0;
-            if(s.lookup(oid).owned.value_or(0)>0)score+=1000;
-            if(!e.locations.empty())score+=200;
-            score+=(12-rankScore(e.rank))*10;
+            int score=ownerScore(oid,s);
             if(score>bestScore){best=oid;bestScore=score;}
         }
         return best;
+    }
+    std::vector<Species> sortedSkillOwners(const std::vector<Species>& owners,const Snapshot& s) const {
+        std::vector<Species> out=owners;
+        std::stable_sort(out.begin(),out.end(),[&](Species a,Species b){
+            return ownerScore(a,s)>ownerScore(b,s);
+        });
+        return out;
     }
     void refresh(const Snapshot& s,const field::Pins& pins,const SkillContext* sk=nullptr){
         auto wantedSkills=pins.allWantedSkills();
@@ -255,7 +268,12 @@ struct Book {
         previous.clear();for(auto& [id,row]:s.inventory)previous[id]=row.owned.value_or(-1);
         previousSkills=wantedSkills;
         dirty=false;plan={};links.clear();tips.clear();synergyNotes.clear();familySkillPick.clear();skillSources.clear();
+        skillGoalLines.clear();lineGroup.clear();
         nextAction.clear();fieldHint.clear();needs=pins.needs();lines.clear();
+        auto pushLine=[&](std::wstring text,const std::wstring& group){
+            lines.push_back(std::move(text));
+            lineGroup.push_back(group);
+        };
 
         // Collect all needed skills (targets + recursive prerequisites) for synergy & radar highlight
         std::set<std::wstring> neededSkills;
@@ -298,9 +316,10 @@ struct Book {
         for(auto [id,n]:order)plan.used[id]=std::min(n,s.lookup(id).owned.value_or(0));
         int remaining=80;
         for(auto [id,n]:order){
+            std::wstring mgroup=L"M:"+std::to_wstring(id);
             int count=n-std::min(n,s.lookup(id).owned.value_or(0));
             auto label=entries.contains(id)?name(id):pins.labels.contains(id)?wide(pins.labels.at(id)):name(id);
-            if(!count){lines.push_back(L"已达标   "+label);continue;}
+            if(!count){pushLine(L"已达标   "+label,mgroup);continue;}
             if(entries.contains(id))links[lines.size()]=id;
             std::wstring goalLine=(id==priority?L"优先   ":L"目标   ")+label+L" × "+std::to_wstring(count)+(s.lookup(id).owned?L"":L"   库存待核");
             if(auto bit=pins.monsterSkills.find(id);bit!=pins.monsterSkills.end() && !bit->second.empty()){
@@ -308,13 +327,13 @@ struct Book {
                 for(size_t k=0;k<bit->second.size();++k)btip+=(k?L" / ":L"")+bit->second[k];
                 tips[lines.size()]=btip;
             }
-            lines.push_back(goalLine);
+            pushLine(goalLine,mgroup);
             auto first=plan.steps.size();
             auto old=plan.missing;
             auto oldFamilies=plan.families;
             const auto start=lines.size();
             for(int i=0;i<count;++i){
-                if(remaining--<=0){lines.push_back(L"本次只展开前 80 只");break;}
+                if(remaining--<=0){pushLine(L"本次只展开前 80 只",mgroup);break;}
                 budget=350;std::set<Species> path;
                 solve(id,s,plan,path,0,sk,&neededSkills);
             }
@@ -337,9 +356,9 @@ struct Book {
                 }
                 auto prefix=!s.lookup(x).owned?L"待核库存   ":
                     preference==3 && entries.contains(x) && !entries.at(x).locations.empty()?L"去驯服   ":L"需取得   ";
-                lines.push_back(prefix+(x==id?label:name(x))+L" × "+std::to_wstring(num-old[x]));
+                pushLine(prefix+(x==id?label:name(x))+L" × "+std::to_wstring(num-old[x]),mgroup);
                 if(entries.contains(x))for(auto& rec:entries.at(x).recipes)if(rec.parents.empty()){
-                    lines.push_back(L"可查系别   "+describe(rec));break;
+                    pushLine(L"可查系别   "+describe(rec),mgroup);break;
                 }
             }
             for(auto& [f,qty]:plan.families)if(qty>oldFamilies[f]){
@@ -349,7 +368,7 @@ struct Book {
                     links[lines.size()]=recId;
                     tips[lines.size()]=L"推荐顺路用 "+name(recId)+L"（自带 "+recSkill+L"）";
                 }
-                lines.push_back(fline);
+                pushLine(fline,mgroup);
             }
             std::wstring candidate;
             for(size_t i=first;i<plan.steps.size();++i){
@@ -357,7 +376,7 @@ struct Book {
                 if(a.stocked && candidate.empty())candidate=L"数量齐 · "+name(a.result);
                 if(synergyNotes.contains(a.result))
                     tips[lines.size()]=L"顺路带出技能："+synergyNotes.at(a.result);
-                lines.push_back((a.stocked?L"数量齐  ":L"计划  ")+std::to_wstring(i-first+1)+L".  "+plan.steps[i]);
+                pushLine((a.stocked?L"数量齐  ":L"计划  ")+std::to_wstring(i-first+1)+L".  "+plan.steps[i],mgroup);
             }
             if(nextAction.empty() && lines.size()>start)
                 nextAction=candidate.empty()?lines[start]:candidate;
@@ -367,7 +386,15 @@ struct Book {
             for(const auto& sname:wantedSkills){
                 auto it=sk->talents.find(sname);
                 if(it==sk->talents.end())continue;
-                lines.push_back(L"技能目标   "+sname);
+                std::wstring sgroup=L"S:"+sname;
+                skillGoalLines[lines.size()]=sname;
+                std::wstring usage;
+                for(const auto& [mid,mlist]:pins.monsterSkills)if(pins.counts.contains(mid)){
+                    if(std::find(mlist.begin(),mlist.end(),sname)!=mlist.end())
+                        usage+=(usage.empty()?L"配招：":L" / ")+name(mid);
+                }
+                tips[lines.size()]=usage.empty()?L"独立技能愿望  ·  点击切换技能树":usage+L"  ·  点击切换技能树";
+                pushLine(L"技能目标   "+sname,sgroup);
                 std::set<std::wstring> visited;
                 std::vector<std::wstring> leafSkills;
                 std::vector<std::wstring> skillSteps;
@@ -382,7 +409,6 @@ struct Book {
                         return;
                     }
                     if(node.kind==3){
-                        // AnyOf: pick up to 2 easiest inputs to display
                         std::vector<std::wstring> picks;
                         for(const auto& inp:node.inputs){
                             picks.push_back(inp);
@@ -415,13 +441,13 @@ struct Book {
                         else if(entries.contains(best) && !entries.at(best).notice.empty())
                             loc=entries.at(best).notice;
                         tips[lines.size()]=L"自带 "+leaf+(loc.empty()?L"":L"  ·  "+loc);
-                        lines.push_back((owned?L"已有技能怪   ":L"技能素材   ")+name(best)+L"（"+leaf+L"）");
+                        pushLine((owned?L"已有技能怪   ":L"技能素材   ")+name(best)+L"（"+leaf+L"）",sgroup);
                     }else{
-                        lines.push_back(L"技能前置   "+leaf);
+                        pushLine(L"技能前置   "+leaf,sgroup);
                     }
                 }
                 for(size_t k=0;k<skillSteps.size();++k)
-                    lines.push_back(L"技能 "+std::to_wstring(k+1)+L".  "+skillSteps[k]);
+                    pushLine(L"技能 "+std::to_wstring(k+1)+L".  "+skillSteps[k],sgroup);
                 if(nextAction.empty() && !skillSteps.empty())nextAction=L"技能 · "+sname;
             }
         }

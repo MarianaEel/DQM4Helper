@@ -164,7 +164,7 @@ sealed partial class Journal {
         static readonly int[] hues={0x62BDFF,0xB29BFF,0xFF93B4,0x71DBB4,0xFFCF68};
         public Tile(Journal window,string key){
             owner=window;id=key;index=Array.IndexOf(cards,id);
-            section=(system || key=="manage" || key=="settings")?0:(index>=0 || key=="play" || key=="link")?1:2;
+            section=(system || key=="manage" || key=="settings" || key=="update")?0:(index>=0 || key=="play" || key=="link")?1:2;
             FlatStyle=FlatStyle.Flat;FlatAppearance.BorderSize=0;
             SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.SupportsTransparentBackColor,true);
             TabStop=!system;
@@ -194,7 +194,7 @@ sealed partial class Journal {
             bool focus=Focused && ShowFocusCues,lit=Enabled && (hot || focus);
             int w=Width,h=Height;
             Color accent=index>=0?Color.FromArgb(unchecked((int)0xFF000000)|hues[index]):Gold;
-            bool primary=id=="play" || id=="install";
+            bool primary=id=="play" || id=="install" || (id=="update" && owner.hasUpdate);
             using(var path=Round(2,2,w-5,h-5,index>=0?14:8)){
                 if(index>=0){
                     using(var b=new SolidBrush(PanelInk))g.FillPath(b,path);
@@ -222,7 +222,7 @@ sealed partial class Journal {
                     using(var b=new SolidBrush(bg))g.FillPath(b,path);
                     Color fg=primary?Ink:section==0&&!lit?Soft:Paper;
                     if(down)g.TranslateTransform(0,1);
-                    string glyph=id=="play"?(owner.NeedsSetup && !owner.busy?"\uE896":"\uE768"):id=="link"?(owner.missing?"\uE721":owner.resident?"\uE71B":"\uE768"):id=="settings"?"\uE713":id=="manage"?(owner.maintenance?"\uE72B":"\uE74C"):id=="min"?"\uE921":id=="close"?"\uE8BB":"";
+                    string glyph=id=="play"?(owner.NeedsSetup && !owner.busy?"\uE896":"\uE768"):id=="link"?(owner.missing?"\uE721":owner.resident?"\uE71B":"\uE768"):id=="settings"?"\uE713":id=="update"?"\uE895":id=="manage"?(owner.maintenance?"\uE72B":"\uE74C"):id=="min"?"\uE921":id=="close"?"\uE8BB":"";
                     if(glyph!="")using(var f=new Font("Segoe MDL2 Assets",system?13:16,GraphicsUnit.Pixel))using(var b=new SolidBrush(fg))
                         g.DrawString(glyph,f,b,system?9:id=="play"?17:9,h/2-9);
                     if(!system)LabelAt(g,Text,glyph==""?0:22,0,w-(glyph==""?0:22),h,id=="play"?16:14,fg,primary,true);
