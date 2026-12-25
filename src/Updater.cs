@@ -96,6 +96,32 @@ sealed partial class Journal {
             }catch(Exception ex){
                 err=ex.Message;
             }
+            if(string.IsNullOrEmpty(tag)){
+                // Fallback to web /releases/latest 302 redirect (immune to GitHub REST API rate limits on shared proxies)
+                try{
+                    ServicePointManager.SecurityProtocol=(SecurityProtocolType)3072 | SecurityProtocolType.Tls12;
+                    var req=(HttpWebRequest)WebRequest.Create(RepoPrefix+"releases/latest");
+                    req.Method="GET";
+                    req.UserAgent="DQM4Helper/"+CurrentVersion;
+                    req.AllowAutoRedirect=false;
+                    req.Timeout=7000;
+                    req.ReadWriteTimeout=7000;
+                    using(var resp=(HttpWebResponse)req.GetResponse()){
+                        string loc=resp.Headers["Location"];
+                        if(!string.IsNullOrEmpty(loc) && loc.StartsWith(RepoPrefix+"releases/tag/",StringComparison.OrdinalIgnoreCase)){
+                            string t=loc.Substring((RepoPrefix+"releases/tag/").TrimEnd('/').Length+1).Trim('/');
+                            if(t.StartsWith("v",StringComparison.OrdinalIgnoreCase) && t.Length>=4){
+                                tag=t;
+                                htmlUrl=loc;
+                                zipUrl=RepoPrefix+"releases/download/"+t+"/DQM4Helper-"+t+"-win-x64.zip";
+                                err=null;
+                            }
+                        }
+                    }
+                }catch(Exception ex2){
+                    if(err==null)err=ex2.Message;
+                }
+            }
             if(IsDisposed)return;
             try{
                 BeginInvoke((Action)delegate{
