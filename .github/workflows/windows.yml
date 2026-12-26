@@ -35,14 +35,15 @@ jobs:
         shell: cmd
         run: call build.cmd
       - name: Check launcher navigation and menu actions
-        shell: powershell
+        # The runner writes inline scripts as UTF-8 without a BOM. Preserve the Chinese launcher name.
+        shell: pwsh
         run: |
           foreach ($mode in '--preview-fallback','--preview-guide','--preview-mod') {
             $preview = Start-Process -FilePath '.\原野手记.exe' -ArgumentList $mode -WindowStyle Hidden -Wait -PassThru
             if ($preview.ExitCode) { throw "$mode failed ($($preview.ExitCode))" }
           }
-          .\build\DQM4-Overlay.exe --test-controls
-          if ($LASTEXITCODE) { throw "Menu actions failed ($LASTEXITCODE)" }
+          $menu = Start-Process -FilePath '.\build\DQM4-Overlay.exe' -ArgumentList '--test-controls' -WindowStyle Hidden -Wait -PassThru
+          if ($menu.ExitCode) { throw "Menu actions failed ($($menu.ExitCode))" }
       - name: Test Steam artwork discovery and offline fallback
         shell: powershell
         run: ./tests/Artwork.ps1
