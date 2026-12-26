@@ -13,40 +13,93 @@ sealed partial class Journal : Form {
     static readonly Color Ink=Color.FromArgb(16,22,34), PanelInk=Color.FromArgb(29,39,56),
         Gold=Color.FromArgb(255,206,130),Soft=Color.FromArgb(184,188,206),Paper=Color.FromArgb(247,247,250);
     static string At(string path){return Path.Combine(Root,path);}
-    readonly Button play,book,check,clean,shortcut,cacheArt;
+    readonly Button play,book,check,clean,temporary,shortcut,cacheArt,install,displaySettings,farm;
     readonly Label status,summary,module;
-    readonly Button install,connect,watch;
+    readonly CheckBox minimizeOnStart,closeToTray,followSteam;
+    CheckBox Preference(string title,string flag,int x,int y,int width){
+        string path=At(@"build\"+flag+".flag");
+        var box=new PreferenceBox{
+            Text=title,Checked=File.Exists(path),Bounds=new Rectangle(x,y,width,32),
+            Font=Face(15,false),ForeColor=Paper,BackColor=PanelInk,
+            Cursor=Cursors.Hand,UseVisualStyleBackColor=false
+        };
+        box.Click+=delegate{
+            try{
+                if(box.Checked){
+                    Directory.CreateDirectory(At("build"));
+                    File.WriteAllText(path,"1");
+                }else File.Delete(path);
+            }catch(IOException){PreferenceFailed(box,path);return;}
+            catch(UnauthorizedAccessException){PreferenceFailed(box,path);return;}
+            if(box==followSteam)lastPid=0;
+            status.ForeColor=Soft;
+            status.Text=box==minimizeOnStart?(box.Checked?"下次启动手记时会最小化到任务栏。":"下次启动手记时会显示首页。"):
+                box==closeToTray?(box.Checked?"关闭窗口后，双击托盘图标可重新打开手记。":"手记空闲时，关闭窗口即可退出。"):
+                box.Checked?"手记运行时，从 Steam 启动游戏也能用原野助手。":"以后从 Steam 启动游戏，可在首页点「连接游戏」。";
+        };
+        Controls.Add(box);
+        return box;
+    }
+    void PreferenceFailed(CheckBox box,string path){
+        box.Checked=File.Exists(path);
+        Problem("设置未保存，请检查手记目录的写入权限。");
+    }
     readonly EventWaitHandle playRequest=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\DQM4.Journal.Run");
     readonly EventWaitHandle bookRequest=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\DQM4.Journal.Book");
-    bool resident,watching,quit,missing;
+    bool resident,quit,missing,gameRunning;
     bool NeedsSetup {get{return !resident || missing;}}
+    bool FollowGame {get{return !NeedsSetup && followSteam.Checked && !quick;}}
+    bool Browsing {get{return (mode=="Book" && busy) || playing;}}
     void Guide(){
-        if(busy)return;
-        play.Text=missing?"重新安装插件":resident?"启动游戏与助手":"安装游戏插件";
-        connect.Text=missing?"检查环境":resident?"连接游戏":"临时启动";
-        AcceptButton=maintenance || NeedsSetup?null:play;
-        module.Text=missing?"插件文件缺失":resident?(watching?"自动连接已开启":"已安装游戏插件"):"未安装游戏插件";
+        if(!busy){
+            play.Text=missing?"修复游戏插件":!resident?"安装游戏插件":gameRunning?"连接游戏":"启动游戏与助手";
+            AcceptButton=maintenance || NeedsSetup?null:play;
+        }
+        module.Text=missing?"插件文件缺失":resident?"已安装游戏插件":"未安装游戏插件";
         module.ForeColor=NeedsSetup?Gold:Color.FromArgb(121,223,194);
+        install.Text=missing?"修复插件":resident?"更新插件":"安装插件";
+        farm.Text=playing?"附近怪物":"我的牧场";
+        SetActions();
         Invalidate(true);
+    }
+    void SetActions(){
+        bool idle=!busy && !updatingApp;
+        foreach(Control c in Controls){
+            Tile tile=c as Tile;
+            if(tile!=null && !tile.system)
+                tile.Enabled=idle || (!updatingApp && Browsing && (tile.navigation || tile==manage || tile==displaySettings));
+        }
+        minimizeOnStart.Enabled=closeToTray.Enabled=!updatingApp;
+        followSteam.Enabled=!NeedsSetup && !updatingApp;
+        temporary.Visible=!maintenance && !resident && !gameRunning && !busy;
+        play.Enabled=idle?(!gameRunning || !NeedsSetup):!updatingApp && (canCancel || playing);
+        clean.Visible=maintenance && resident;
+        clean.Enabled=idle && resident && !gameRunning;
+        shortcut.Enabled=idle && !missing;
+        updateBtn.Enabled=idle && !checkingUpdate;
+        install.Enabled=idle && !gameRunning;
+        cacheArt.Enabled=idle && !cachingPortraits;
+        updateBtn.Visible=maintenance || hasUpdate;
     }
     void ConfirmInstall(){
         if(busy)return;
         if(GameId()!=0){Problem("请先保存并完全退出游戏，再安装插件。安装后需要重新启动游戏。");return;}
-        string message="仅限单机。安装后，直接从 Steam 启动游戏也能加载原野助手。\r\n\r\n"+
-            "游戏 Win64 目录会放置 winhttp.dll，可在「插件管理」中随时更新或卸载。\r\n\r\n"+
-            "只想试一次？取消后选择「临时启动」。";
-        if(MessageBox.Show(this,message,missing?"重新安装插件":resident?"更新游戏插件":"安装游戏插件",MessageBoxButtons.OKCancel,
+        string message=(missing?"确认修复游戏插件吗？":resident?"确认用手记附带的版本更新游戏插件吗？":"要安装游戏插件吗？")+
+            "\r\n\r\n仅限单机使用。手记会在游戏 Win64 目录中放置 winhttp.dll，可在「设置」中卸载。"+
+            (resident?"":"\r\n\r\n只想试一次？取消后在首页选择「临时启动」。");
+        if(MessageBox.Show(this,message,missing?"修复游戏插件":resident?"更新游戏插件":"安装游戏插件",MessageBoxButtons.OKCancel,
             MessageBoxIcon.Information,MessageBoxDefaultButton.Button2)==DialogResult.OK)Begin("Install");
     }
-    void Secondary(){
-        if(missing){Begin("Check");return;}
-        if(resident){Begin("Connect");return;}
-        if(GameId()!=0){Problem("临时启动需要先退出游戏。请保存并退出后重试。");return;}
-        Begin("Run");
+    void StartGame(bool direct){
+        gameRunning=GameId()!=0;
+        if(missing && direct){Problem("插件文件缺失，请先在首页修复游戏插件。");return;}
+        if(NeedsSetup && gameRunning){
+            Guide();Problem("请先退出游戏，再安装插件或临时启动。");return;
+        }
+        if(!direct && NeedsSetup){ConfirmInstall();return;}
+        Begin(gameRunning?"Connect":"Run");
     }
     int ticks,lastPid;
-    volatile Process desktop;
-    bool switching;
     static int GameId(){
         int id=0;
         foreach(var p in Process.GetProcessesByName("DragonQuestMonsters4-Win64-Shipping"))using(p){id=p.Id;}
@@ -58,13 +111,8 @@ sealed partial class Journal : Form {
             string mark=File.Exists(file)?File.ReadAllText(file).Trim():"";
             resident=mark.EndsWith("|resident");
             missing=resident && !File.Exists(mark.Split('|')[0]);
+            gameRunning=GameId()!=0;
             Guide();
-            install.Text=resident?"更新插件":"安装插件";
-            if(!resident)watching=false;
-            Invalidate();
-            watch.Enabled=!busy;
-            watch.Text=watching?"关闭自动连接":"开启自动连接";
-            watch.ForeColor=resident?Paper:Soft;
             string goals=At(@"build\targets.txt"),skillGoals=At(@"build\skills.txt"),stock=At(@"build\ranch.txt");
             int n=File.Exists(goals)?File.ReadAllLines(goals).Length:0;
             if(File.Exists(skillGoals))foreach(string sl in File.ReadAllLines(skillGoals))if(sl.StartsWith("SKILL "))n++;
@@ -85,39 +133,44 @@ sealed partial class Journal : Form {
         }catch(IOException){summary.Text="正在更新本地记录…";}
         catch(UnauthorizedAccessException){summary.Text="无法读取本地记录";}
     }
-    void Watch(){
-        if(!watching && !resident){status.ForeColor=Gold;status.Text="请先安装游戏插件，才能在从 Steam 启动游戏时自动连接。";return;}
-        if(!watching && missing){Problem("插件文件缺失，请先点击「更新插件」。");return;}
-        watching=!watching;lastPid=0;RefreshHome();
-        tray.Visible=watching;
-        status.Text=watching?"托盘值守中。现在可以直接从 Steam 启动游戏。":"已关闭自动连接。仍可手动连接游戏。";
-        if(watching)Hide();
-    }
     void TickHome(){
+        if(updatingApp)return;
         if(wake.WaitOne(0))Restore();
-        if(playRequest.WaitOne(0)){if(!busy)Begin(GameId()!=0?"Connect":"Run");else Restore();}
-        if(bookRequest.WaitOne(0)){if(!busy)Begin("Book");else Restore();}
-        if(!watching || ++ticks%5!=0)return;
-        if(busy){
-            var view=desktop;
-            if(mode=="Book" && view!=null && !switching && GameId()!=0){
-                try{switching=view.CloseMainWindow();}catch(InvalidOperationException){}
-            }
-            return;
-        }
+        if(playRequest.WaitOne(0)){if(!busy)StartGame(true);else Restore();}
+        if(bookRequest.WaitOne(0)){if(!busy || Browsing)OpenPage(Page.Monsters);else Restore();}
+        if(++ticks%5!=0 || (busy && !Browsing) || playing)return;
         int pid=GameId();
-        if(pid==0)lastPid=0;
-        else if(pid!=lastPid){lastPid=pid;Begin("Connect");}
-    }
-    void OpenPage(int page){
-        if(playing){
-            EventWaitHandle ev;
-            if(EventWaitHandle.TryOpenExisting(@"Local\DQM4.Journal.Menu",out ev)){
-                using(ev){ev.Set();}
-            }else Problem("助手未就绪。请进入原野后按 F10。");
-            return;
+        if(gameRunning!=(pid!=0)){
+            gameRunning=pid!=0;Guide();
         }
-        Begin("Book",page);
+        if(pid==0)lastPid=0;
+        // Leave an open guide untouched. Connect once the player closes it.
+        if(!FollowGame || pid==0 || pid==lastPid || busy || ModalWindowOpen())return;
+        lastPid=pid;
+        Begin("Connect");
+    }
+    bool ModalWindowOpen(){return !IsWindowEnabled(Handle);}
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string cls,string title);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(uint pid);
+    const uint OpenPageMessage=0x8000+41; // Controls::openPageMessage
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd,uint msg,IntPtr page,IntPtr unused);
+    // Values match hud::Controls and --book.
+    enum Page { Ranch=2, Monsters, Skills, Wishes, Routes, Medals, Display }
+    void OpenPage(Page page){
+        if(!busy){Begin("Book",(int)page);return;}
+        if(!Browsing)return;
+        IntPtr target=FindWindow("DQM4Control","DQM4 原野助手");
+        uint pid;
+        if(target!=IntPtr.Zero && GetWindowThreadProcessId(target,out pid)!=0){
+            foreach(var process in Process.GetProcessesByName("DQM4-Overlay"))using(process){
+                if(process.Id!=pid)continue;
+                AllowSetForegroundWindow(pid);
+                if(PostMessage(target,OpenPageMessage,(IntPtr)(int)page,IntPtr.Zero))return;
+            }
+        }
+        status.Text="手记正在打开，请稍后再试。";
     }
     readonly NotifyIcon tray=new NotifyIcon();
     readonly System.Windows.Forms.Timer poll=new System.Windows.Forms.Timer();
@@ -136,60 +189,74 @@ sealed partial class Journal : Form {
         ClientSize=new Size(900,612);DoubleBuffered=true;
         Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         LoadArt(initial=="--preview-fallback");
-        ActionButton("显示设置",590,12,105,36,"settings",delegate{OpenPage(8);});
-        updateBtn=ActionButton("检查更新",479,12,105,36,"update",delegate{OnUpdateClick();});
-        manage=ActionButton("插件管理",701,12,105,36,"manage",delegate{SetPage(!maintenance);});
+        updateBtn=ActionButton("检查手记更新",548,12,146,36,"update",delegate{OnUpdateClick();});
+        manage=ActionButton("设置",701,12,105,36,"manage",delegate{SetPage(!maintenance);});
         ActionButton("最小化",813,12,36,36,"min",delegate{WindowState=FormWindowState.Minimized;});
         ActionButton("关闭",852,12,36,36,"close",delegate{Close();});
         play=ActionButton("启动游戏与助手",53,251,189,48,"play",delegate{
             if(busy){if(canCancel)CancelWait();else if(playing)Hide();return;}
-            if(NeedsSetup){ConfirmInstall();return;}
-            Begin(GameId()!=0?"Connect":"Run");
+            StartGame(false);
         });
-        connect=ActionButton("连接游戏",252,251,115,48,"link",delegate{Secondary();});
-        AcceptButton=play;
+        temporary=ActionButton("临时启动",252,251,115,48,"link",delegate{StartGame(true);});
         status=Caption("仅限单机使用。进入原野后按 F10 打开菜单。",43,558,688,46,14,Soft,false);
         status.ForeColorChanged+=delegate{Invalidate(new Rectangle(24,570,15,22));};
         summary=Caption("",506,346,366,36,14,Soft,false);
         summary.TextAlign=ContentAlignment.MiddleRight;
-        book=ActionButton("怪物图鉴",26,395,160,141,"dex",delegate{OpenPage(3);});
-        ActionButton("配种路线",198,395,160,141,"route",delegate{OpenPage(6);});
-        ActionButton("愿望单",370,395,160,141,"wish",delegate{OpenPage(5);});
-        ActionButton("我的牧场",542,395,160,141,"farm",delegate{OpenPage(2);});
-        ActionButton("小徽章",714,395,160,141,"medal",delegate{OpenPage(7);});
+        book=ActionButton("怪物图鉴",26,395,133,141,"dex",delegate{OpenPage(Page.Monsters);});
+        ActionButton("技能图鉴",169,395,133,141,"skills",delegate{OpenPage(Page.Skills);});
+        ActionButton("愿望单",312,395,133,141,"wish",delegate{OpenPage(Page.Wishes);});
+        ActionButton("配种路线",455,395,133,141,"route",delegate{OpenPage(Page.Routes);});
+        farm=ActionButton("我的牧场",598,395,133,141,"farm",delegate{OpenPage(Page.Ranch);});
+        ActionButton("小徽章",741,395,133,141,"medal",delegate{OpenPage(Page.Medals);});
         module=Caption("",738,563,134,36,14,Gold,true);
         module.TextAlign=ContentAlignment.MiddleRight;
-        install=ActionButton("安装插件",52,189,180,45,"install",delegate{
-            ConfirmInstall();
+        minimizeOnStart=Preference("启动时最小化到任务栏","start-minimized",51,117,246);
+        closeToTray=Preference("关闭窗口时收起到托盘","close-to-tray",327,117,255);
+        shortcut=ActionButton("创建桌面快捷方式",613,112,233,42,"shortcut",delegate{MakeShortcut();});
+        followSteam=Preference("从 Steam 启动游戏时，自动打开助手","follow-steam",51,268,324);
+        install=ActionButton("安装插件",51,321,176,44,"install",delegate{ConfirmInstall();});
+        check=ActionButton("检查游戏环境",243,321,176,44,"check",delegate{Begin("Check");});
+        clean=ActionButton("卸载插件",670,321,176,44,"clean",delegate{
+            if(MessageBox.Show(this,"卸载后，愿望单、图鉴和牧场记录都会保留。确定卸载游戏插件吗？","卸载游戏插件",MessageBoxButtons.OKCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.OK)Begin("Remove");
         });
-        check=ActionButton("检查环境",246,189,180,45,"check",delegate{Begin("Check");});
-        clean=ActionButton("卸载插件",440,189,180,45,"clean",delegate{
-            if(MessageBox.Show(this,"确认卸载当前目录管理的游戏插件？愿望、图鉴和牧场记录会保留。","卸载插件",MessageBoxButtons.OKCancel)==DialogResult.OK)Begin("Remove");
-        });
-        cacheArt=ActionButton("缓存怪物头像",634,189,214,45,"cache",delegate{StartPortraitCache();});
-        watch=ActionButton("开启自动连接",52,333,215,44,"watch",delegate{Watch();});
-        shortcut=ActionButton("创建桌面快捷方式",52,464,215,44,"shortcut",delegate{MakeShortcut();});
+        cacheArt=ActionButton("缓存怪物头像",51,460,183,44,"cache",delegate{StartPortraitCache();});
+        displaySettings=ActionButton("原野显示设置",463,460,177,44,"display",delegate{OpenPage(Page.Display);});
         SetPage(initial=="--preview-mod");
         RefreshHome();
-        if(NeedsSetup)status.Text=missing?"插件文件缺失，请退出游戏后点击「更新插件」。":"仅限单机。临时启动会在游戏退出后自动清理插件；离线图鉴无需安装。";
+        if(NeedsSetup)status.Text=missing?"请退出游戏，在首页点「修复游戏插件」。":"离线查图鉴无需安装插件。临时启动会在游戏退出后自动清理插件。";
         tray.Icon=Icon;tray.Text="原野手记";tray.DoubleClick+=delegate{Restore();};
         var menu=new ContextMenuStrip();
-        menu.Items.Add("查看助手状态",null,delegate{Restore();});
-        menu.Items.Add("退出托盘",null,delegate{if(busy){Restore();return;}quit=true;Close();});
+        menu.Items.Add("打开原野手记",null,delegate{Restore();});
+        var exit=menu.Items.Add("退出手记",null,delegate{quit=true;Close();});
+        menu.Opening+=delegate{exit.Enabled=!busy && !updatingApp;};
         tray.ContextMenuStrip=menu;
         poll.Interval=300;poll.Tick+=delegate{TickHome();};poll.Start();
         FormClosing+=delegate(object sender,FormClosingEventArgs e){
-            if((busy || watching) && !quit && e.CloseReason==CloseReason.UserClosing){
+            if(updatingApp && !quit && e.CloseReason==CloseReason.UserClosing){e.Cancel=true;return;}
+            if((busy || (closeToTray.Checked && !quick)) && !quit && e.CloseReason==CloseReason.UserClosing){
                 e.Cancel=true;tray.Visible=true;Hide();
             }
         };
         FormClosed+=delegate{poll.Stop();tray.Visible=false;tray.Dispose();playRequest.Dispose();bookRequest.Dispose();};
+        if(initial=="" && minimizeOnStart.Checked)WindowState=FormWindowState.Minimized;
         Shown+=delegate{
-            if(initial=="--play" || initial=="--book"){quick=true;Begin(initial=="--play"?(GameId()!=0?"Connect":"Run"):"Book");}
-            else if(!initial.StartsWith("--preview")){MaybePromptPortraits();CheckUpdateAsync(true);}
+            if(initial=="--play" || initial=="--book"){quick=true;if(initial=="--play")StartGame(true);else Begin("Book");}
+            else if(!initial.StartsWith("--preview")){
+                if(WindowState==FormWindowState.Minimized)Resize+=PromptOnRestore;
+                else MaybePromptPortraits();
+                CheckUpdateAsync(true);
+            }
         };
     }
-    void Restore(){Show();WindowState=FormWindowState.Normal;Activate();}
+    void PromptOnRestore(object sender,EventArgs e){
+        if(WindowState!=FormWindowState.Normal || !Visible)return;
+        Resize-=PromptOnRestore;
+        BeginInvoke((Action)MaybePromptPortraits);
+    }
+    void Restore(){
+        Show();WindowState=FormWindowState.Normal;Activate();
+        if(!busy)tray.Visible=false;
+    }
     void MakeShortcut(){
         try {
             string path=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),"DQM4 原野直启.lnk");
@@ -219,16 +286,19 @@ sealed partial class Journal : Form {
         return p;
     }
     void Begin(string task,int page=3){
-        if(busy)return;
+        if(busy || updatingApp)return;
         if(task=="Run" || task=="Connect")SetPage(false);
         busy=true;tray.Text="原野手记";mode=task;ticket=Guid.NewGuid().ToString("N");
-        foreach(Control c in Controls)if(c is Tile && !((Tile)c).system)c.Enabled=false;
+        SetActions();
         status.ForeColor=Soft;status.Text=task=="Book"?"正在打开图鉴…":task=="Remove"?"正在核对模块归属…":"正在检查 Steam 和游戏版本…";
         AcceptButton=null;
-        if(task=="Connect"){lastPid=GameId();}
+        if(task=="Connect"){lastPid=GameId();play.Text="正在连接游戏…";}
         if(task=="Install")play.Text="正在检查…";
         if(task=="Run"){play.Enabled=canCancel=true;play.Text="取消启动";}
-        if(task=="Book"){status.Text="手记已打开。回到手记按 F10 关闭，即可启动游戏。";tray.Text="原野手记 · 离线图鉴";tray.Visible=true;}
+        if(task=="Book"){
+            status.Text=FollowGame?"按 F10 关闭离线窗口。若游戏已启动，手记会接着打开助手。":"按 F10 关闭离线窗口后，就能启动游戏。";
+            tray.Text="原野手记 · 离线图鉴";
+        }
         string token=ticket;
         System.Threading.Tasks.Task.Run(delegate{
             string error=null,last="";
@@ -247,7 +317,7 @@ sealed partial class Journal : Form {
                         p.WaitForExit();
                         if(p.ExitCode!=0 && error==null)error=String.IsNullOrWhiteSpace(stderr.Result)?"助手启动异常，请检查安装目录。":stderr.Result.Trim();
                     }else{
-                        desktop=p;p.WaitForExit();desktop=null;if(p.ExitCode!=0)error="图鉴未能打开。请确认没有其他助手正在运行。";
+                        p.WaitForExit();if(p.ExitCode!=0)error="图鉴未能打开。请确认没有其他助手正在运行。";
                     }
                 }
             }catch(Exception ex){error=ex.Message;}
@@ -260,34 +330,33 @@ sealed partial class Journal : Form {
             status.Text=stage=="manual"?"请在 3 分钟内从 Steam 手动启动 DQM4。":"等待游戏窗口…  请确认 Steam 已登录。";
             play.Text="取消等待";
         }else if(stage=="playing" || stage=="lost"){
-            playing=true;book.Enabled=stage=="playing";lastPid=GameId();canCancel=false;play.Enabled=true;play.Text="收起到托盘";tray.Visible=true;
+            playing=stage=="playing";gameRunning=true;lastPid=GameId();canCancel=false;
+            play.Text=playing?"收起到托盘":"等待游戏退出";Guide();tray.Visible=true;
             status.Text=stage=="playing"?"游戏已启动。进入原野后按 F10 打开菜单。":"助手已退出。请正常退出游戏。";
             tray.Text=stage=="playing"?"原野手记 · 游戏运行中":"原野手记 · 等待游戏退出";
             if(stage=="lost")Restore();
         }
     }
     void End(string last,string error){
-        AcceptButton=maintenance?null:play;busy=false;playing=false;canCancel=false;tray.Visible=false;play.Text="启动游戏与助手";
-        foreach(Control c in Controls)if(c is Button)c.Enabled=true;
-        if(cachingPortraits && cacheArt!=null)cacheArt.Enabled=false;
-        RefreshHome();tray.Visible=watching;
-        bool handoff=switching;switching=false;
-        if(handoff && error==null && watching && GameId()!=0){lastPid=GameId();Begin("Connect");return;}
+        busy=false;playing=false;canCancel=false;
+        bool keepHidden=!Visible && closeToTray.Checked;
+        tray.Visible=keepHidden;tray.Text="原野手记";
+        RefreshHome();
         if(error!=null){quick=false;Problem(error);return;}
-        if(last=="finished" && watching){status.Text="游戏已退出。正在等待下次启动。";tray.Text="原野手记 · 等待游戏";Hide();return;}
         if(quick && (last=="finished" || mode=="Book")){Close();return;}
         status.ForeColor=Gold;
         switch(last){
         case "finished":status.Text="游戏已退出。可继续查看图鉴或重新启动游戏。";break;
-        case "installed":SetPage(false);status.Text="插件已安装/更新。可直接启动，或在「插件管理」开启自动连接。";break;
-        case "missing":status.Text="插件文件缺失。请退出游戏后点击「更新插件」。";break;
+        case "installed":status.Text="游戏插件已安装，可以启动游戏了。";break;
+        case "missing":status.Text="插件文件缺失。请退出游戏后点击「修复插件」。";break;
         case "ready":status.Text=NeedsSetup?"版本检查通过。可安装游戏插件，或选择临时启动。":"版本检查通过，可启动游戏或连接已运行的游戏。";break;
         case "legacy":status.Text="检测到旧版插件。完全退出游戏后，请点击「更新插件」或「卸载插件」。";break;
         case "clean":status.Text="清理完成。愿望清单和本地图鉴已保留。";break;
         case "cancelled":status.Text="已取消等待。若 Steam 仍启动游戏，请先退出再重试。";break;
-        default:status.Text="图鉴已关闭，现在可以启动游戏。";break;
+        default:status.Text=gameRunning?"游戏正在运行。进入原野后按 F10 打开菜单。":"离线窗口已关闭。";break;
         }
-        quick=false;Restore();
+        quick=false;
+        if(!keepHidden && !Visible)Restore();
     }
     [STAThread] static int Main(string[] args){
         string initial=args.Length==0?"":args[0];
@@ -317,13 +386,13 @@ sealed partial class Journal : Form {
                         window.Opacity=0;window.ShowInTaskbar=false;window.Show();
                         if((initial=="--preview" || initial=="--preview-fallback") && !window.VerifyHome())return 22;
                         if(initial=="--preview-guide"){
-                            window.resident=false;window.missing=false;window.Guide();
-                            if(window.play.Text!="安装游戏插件" || window.connect.Text!="临时启动" || window.AcceptButton!=null)return 23;
+                            window.gameRunning=false;window.resident=false;window.missing=false;window.Guide();
+                            if(window.play.Text!="安装游戏插件" || window.temporary.Text!="临时启动" || window.AcceptButton!=null)return 23;
                             window.resident=true;window.missing=true;window.Guide();
-                            if(window.play.Text!="重新安装插件" || window.connect.Text!="检查环境")return 24;
+                            if(window.play.Text!="修复游戏插件" || window.temporary.Visible)return 24;
                             window.missing=false;window.Guide();
-                            if(window.connect.Text!="连接游戏" || window.AcceptButton!=window.play)return 25;
-                            window.status.Text="安装完成。可直接启动，或在「插件管理」开启托盘自动连接。";
+                            if(window.temporary.Visible || window.AcceptButton!=window.play)return 25;
+                            window.status.Text="游戏插件已安装，可以启动游戏了。";
                         }
                         window.DrawToBitmap(bmp,window.ClientRectangle);
                         bmp.Save(At(initial=="--preview-fallback"?@"build\launcher-fallback.png":initial=="--preview"?@"build\launcher.png":initial=="--preview-guide"?@"build\installed-demo.png":@"build\plugins.png"),System.Drawing.Imaging.ImageFormat.Png);

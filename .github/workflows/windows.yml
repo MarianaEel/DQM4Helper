@@ -34,20 +34,41 @@ jobs:
       - name: Build desktop apps and run tests
         shell: cmd
         run: call build.cmd
+      - name: Check launcher navigation and menu actions
+        # The runner writes inline scripts as UTF-8 without a BOM. Preserve the Chinese launcher name.
+        shell: pwsh
+        run: |
+          foreach ($mode in '--preview-fallback','--preview-guide','--preview-mod') {
+            $preview = Start-Process -FilePath '.\原野手记.exe' -ArgumentList $mode -WindowStyle Hidden -Wait -PassThru
+            if ($preview.ExitCode) { throw "$mode failed ($($preview.ExitCode))" }
+          }
+          $menu = Start-Process -FilePath '.\build\DQM4-Overlay.exe' -ArgumentList '--test-controls' -WindowStyle Hidden -Wait -PassThru
+          if ($menu.ExitCode) { throw "Menu actions failed ($($menu.ExitCode))" }
       - name: Test Steam artwork discovery and offline fallback
         shell: powershell
         run: ./tests/Artwork.ps1
+      - name: Test update validation and rollback
+        shell: powershell
+        run: ./tests/Updater.ps1
       - name: Verify package and test installation in an isolated directory
         shell: pwsh
         run: |
           $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "v0.0.0-ci.$env:GITHUB_RUN_NUMBER" }
           python tools/package.py $version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $notes = "docs/releases/$version.md"
+          if (Test-Path -LiteralPath $notes) { Copy-Item -LiteralPath $notes -Destination dist/notes.md }
+      - name: Verify tagged package using the compiled updater
+        if: github.ref_type == 'tag' && !contains(github.ref_name, '-')
+        shell: powershell
+        run: ./tests/Updater.ps1 -Package "dist/DQM4Helper-$env:GITHUB_REF_NAME-win-x64.zip"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: DQM4Helper-Windows-x64
           path: |
             dist/*.zip
             dist/*.sha256
+            dist/notes.md
           if-no-files-found: error
           retention-days: 14
 
@@ -75,11 +96,18 @@ jobs:
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]
           zip="DQM4Helper-$tag-win-x64.zip"
           sha256sum -c "$zip.sha256"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir existing -p "$zip" -p "$zip.sha256"
+            (cd existing && sha256sum "$zip" | cmp - "$zip.sha256")
+            echo "::warning::Release $tag already exists. Its ZIP matches its published checksum. Leaving both assets unchanged."
+            exit 0
+          fi
           flags=()
           if [[ "$tag" == v0.* || "$tag" == *-* ]]; then
             flags+=(--prerelease --latest=false)
           fi
-          cat > notes.md <<'NOTES'
+          cat >> notes.md <<'NOTES'
+
           下载下方 **win-x64.zip**，完整解压后运行 **原野手记.exe**。只查图鉴、配种和愿望清单无需安装 Mod。
 
           原野助手仅适配 Windows Steam 单机构建 26482399。首次建议使用「临时启动」，游戏内按 F10。升级前请在原目录卸载旧常驻模块。小徽章容器识别仍需实机验证。

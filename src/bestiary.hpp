@@ -1,6 +1,7 @@
 #pragma once
 #include "routes.hpp"
 #include <array>
+#include <set>
 namespace hud {
 struct MedalSpot {const wchar_t *area,*hint,*type;bool fixed;};
 inline constexpr MedalSpot spots[]={
@@ -44,12 +45,27 @@ inline constexpr MedalSpot spots[]={
 inline bool medalCandidate(Species id){return id==Book::offset+20 || id==Book::offset+292 || id==Book::offset+304 || id==Book::offset+370;}
 struct Profiles {
     struct Stats {int cap[6]{};std::wstring traits[6];};
-    struct TalentInfo { std::wstring name, summary, evo; std::vector<Species> owners; };
+    struct Milestone { int sp; std::wstring effect; };
+    struct TalentInfo {
+        std::wstring name, summary, evo;
+        std::vector<Species> owners;
+        std::vector<Milestone> steps;
+    };
+    struct Ability {
+        std::wstring kind,target,cost,description;
+        std::set<std::wstring> tags;
+    };
+    std::set<std::wstring> effectTags;
+    std::map<std::wstring,Ability> abilities;
+    // Every page renders at most one SP table. Use the actual painted cells for hit testing.
+    std::vector<Box> stepHits;
+    int hoverStep=-1;
     std::map<Species,Stats> profiles;
     std::map<Species,std::wstring> innateSkill;
     std::map<std::wstring,TalentInfo> talentInfo;
     std::vector<std::wstring> talentOrder;
     SkillContext skillCtx;
+    std::map<Species,std::vector<std::wstring>> randomSkills;
     std::map<std::wstring,std::wstring> traitDesc;
     std::vector<std::pair<Box,std::wstring>> traitHits;
     Box skillHit{};
@@ -241,6 +257,21 @@ struct Profiles {
             Species sid=Species(std::stoul(line.substr(0,tab)));
             innateSkill[sid+Book::offset]=wide(line.substr(tab+1));
         }
+        abilities.clear();effectTags.clear();
+        std::ifstream effects(data/L"ability_effects.tsv");
+        for(std::string line;std::getline(effects,line);){
+            std::istringstream row(line);
+            std::string name,kind,target,cost,desc;
+            if(std::getline(row,name,'\t') && std::getline(row,kind,'\t') &&
+               std::getline(row,target,'\t') && std::getline(row,cost,'\t') && std::getline(row,desc,'\t') &&
+               !name.empty() && !desc.empty()){
+                Ability a{wide(kind),wide(target),cost=="-"?L"":wide(cost),wide(desc),{}};
+                for(std::string tag;row>>tag;)a.tags.insert(wide(tag));
+                effectTags.insert(a.tags.begin(),a.tags.end());
+                abilities[wide(name)]=std::move(a);
+            }
+        }
+        stepHits.clear();hoverStep=-1;
         talentInfo.clear();
         talentOrder.clear();
         std::ifstream tlin(data/L"talents.tsv");
@@ -255,68 +286,76 @@ struct Profiles {
             if(sum==L"-")sum.clear();
             if(evo==L"-")evo.clear();
             if(!talentInfo.contains(name))talentOrder.push_back(name);
-            talentInfo[name]={name,std::move(sum),std::move(evo),{}};
+            talentInfo[name]={name,std::move(sum),std::move(evo),{},{}};
+        }
+        std::ifstream points(data/L"skill_points.tsv");
+        for(std::string line;std::getline(points,line);){
+            std::istringstream row(line);
+            std::string key,field;
+            if(!std::getline(row,key,'\t'))continue;
+            auto it=talentInfo.find(wide(key));
+            if(it==talentInfo.end())continue;
+            std::vector<Milestone> steps;
+            while(std::getline(row,field,'\t')){
+                std::istringstream cell(field);
+                int sp=0;
+                std::string effect;
+                if(!(cell>>sp) || sp<=0 || (!steps.empty() && sp<=steps.back().sp) ||
+                   !std::getline(cell>>std::ws,effect) || effect.empty() || steps.size()>=10){
+                    steps.clear();break;
+                }
+                steps.push_back({sp,wide(effect)});
+            }
+            it->second.steps=std::move(steps);
         }
         for(auto& [sid,sname]:innateSkill){
             if(auto it=talentInfo.find(sname);it!=talentInfo.end())it->second.owners.push_back(sid);
         }
         skillCtx={};
-        skillCtx.innate=innateSkill;
-        auto trim=[](std::wstring s){
-            while(!s.empty() && (s.front()==L' ' || s.front()==L'\t' || s.front()==L'\r'))s.erase(s.begin());
-            while(!s.empty() && (s.back()==L' ' || s.back()==L'\t' || s.back()==L'\r'))s.pop_back();
-            return s;
-        };
+        randomSkills.clear();
         for(auto& [name,ti]:talentInfo){
-            SkillNode node;
-            node.name=name;
-            node.owners=ti.owners;
-            if(!ti.evo.empty()){
-                auto sep=ti.evo.find(L'|');
-                std::wstring part=trim(sep==std::wstring::npos?ti.evo:ti.evo.substr(0,sep));
-                if(part.starts_with(L"合成：")){
-                    std::wstring body=trim(part.substr(3));
-                    auto lp=body.find(L'（');
-                    if(lp!=std::wstring::npos){
-                        auto rp=body.find(L'）',lp+1);
-                        node.requirement=rp!=std::wstring::npos?body.substr(lp+1,rp-lp-1):body.substr(lp+1);
-                        body=trim(body.substr(0,lp));
-                    }
-                    node.kind=2;
-                    size_t pos=0;
-                    while(pos<body.size()){
-                        auto x=body.find(L" × ",pos);
-                        std::wstring item=trim(x==std::wstring::npos?body.substr(pos):body.substr(pos,x-pos));
-                        if(!item.empty())node.inputs.push_back(item);
-                        if(x==std::wstring::npos)break;
-                        pos=x+3;
-                    }
-                }else if(part.starts_with(L"来源：")){
-                    std::wstring body=trim(part.substr(3));
-                    if(body.find(L" / ")!=std::wstring::npos){
-                        node.kind=3;
-                        node.requirement=L"任选满SP";
-                        size_t pos=0;
-                        while(pos<body.size()){
-                            auto sl=body.find(L" / ",pos);
-                            std::wstring item=trim(sl==std::wstring::npos?body.substr(pos):body.substr(pos,sl-pos));
-                            if(!item.empty())node.inputs.push_back(item);
-                            if(sl==std::wstring::npos)break;
-                            pos=sl+3;
-                        }
-                    }else{
-                        node.kind=1;
-                        auto sp=body.find(L' ');
-                        if(sp!=std::wstring::npos){
-                            node.inputs.push_back(trim(body.substr(0,sp)));
-                            node.requirement=trim(body.substr(sp+1));
-                        }else if(!body.empty()){
-                            node.inputs.push_back(body);
-                        }
-                    }
+            auto& node=skillCtx.talents[name];
+            node.name=name;node.owners=ti.owners;
+        }
+        // Localized descriptions are for display only. Read the rules independently.
+        std::ifstream rules(data/L"skill_sources.tsv");
+        for(std::string line;std::getline(rules,line);){
+            std::istringstream row(line);
+            std::string key,mode,value;
+            if(!std::getline(row,key,'\t') || !std::getline(row,mode,'\t'))continue;
+            auto name=wide(key);
+            if(!talentInfo.contains(name))continue;
+            auto& node=skillCtx.talents.at(name);
+            auto& info=talentInfo.at(name);
+            if(mode=="random"){
+                node.kind=SkillNode::random;
+                for(Species raw;row>>raw;){
+                    Species id=raw+Book::offset;
+                    if(!innateSkill.contains(id))continue;
+                    randomSkills[id].push_back(name);
+                    node.owners.push_back(id);
                 }
+                info.owners=node.owners;
+                node.requirement=L"同种怪物的随机技能也可能不同";
+            }else if(mode=="reward"){
+                node.kind=SkillNode::reward;
+                std::getline(row,value);node.requirement=wide(value);
+            }else{
+                if(mode=="points"){
+                    node.kind=SkillNode::evolve;
+                    std::getline(row,value,'\t');
+                    node.requirement=L"合计 "+wide(value)+L" SP";
+                }else{
+                    if(mode=="allMax")node.kind=SkillNode::combine;
+                    else if(mode=="anyMax")node.kind=SkillNode::pair;
+                    else if(mode=="requiredAny")node.kind=SkillNode::requiredPair;
+                    else continue;
+                    node.requirement=L"两项技能都要点满";
+                }
+                while(std::getline(row,value,'\t'))node.inputs.push_back(wide(value));
             }
-            skillCtx.talents[name]=std::move(node);
+            if(node.kind==SkillNode::random || node.kind==SkillNode::reward)
+                info.evo=node.requirement+(info.evo.empty()?L"":L"。"+info.evo);
         }
         refreshCacheCount();
     }
@@ -324,6 +363,8 @@ struct Profiles {
         if(profiles.contains(id)){
             for(auto& t:profiles.at(id).traits)if(t.find(q)!=std::wstring::npos)return true;
         }
+        if(randomSkills.contains(id))
+            for(const auto& skill:randomSkills.at(id))if(skill.find(q)!=std::wstring::npos)return true;
         if(auto sit=innateSkill.find(id);sit!=innateSkill.end()){
             if(sit->second.find(q)!=std::wstring::npos)return true;
             if(auto tit=talentInfo.find(sit->second);tit!=talentInfo.end()){
@@ -415,7 +456,9 @@ struct Profiles {
             skillHitName=sit->second;
             pill(g,skillHit,hoveredSkill?0xff28424d:0xbb162333,hoveredSkill?mint:0xff3e6b6b);
             spark(g,488,193,4,mint);
-            text(g,L"技能 · "+sit->second,497,185,172,12,hoveredSkill?white:mint,true);
+            text(g,L"固有技能",496,185,54,12,soft);
+            text(g,sit->second,551,184,105,sit->second.size()>8?11:12,hoveredSkill?white:mint,true);
+            text(g,L"›",656,181,14,16,mint,true);
         }
         if(!summary || !profiles.contains(id))return;
         auto& st=profiles.at(id);
@@ -447,6 +490,120 @@ struct Profiles {
                 spark(g,x+6,484+i*25,4,col?gold:skyBlue);
                 text(g,tr,x+16,475+i*25,142,14,hot?(col?gold:white):white,hot);
             }
+        }
+    }
+    int stepAt(int x,int y)const{
+        for(int i=0;i<int(stepHits.size());++i){
+            const auto& b=stepHits[i];
+            if(x>=b.x && x<b.x+b.w && y>=b.y && y<b.y+b.h)return i;
+        }
+        return -1;
+    }
+    Ability stepEffect(const TalentInfo& info,int index)const{
+        const auto& name=info.steps[index].effect;
+        if(auto it=abilities.find(name);it!=abilities.end())return it->second;
+        // Attribute gains stack within this talent. Show the running total, not the final bonus.
+        auto plus=name.find(L'+');
+        if(plus!=std::wstring::npos){
+            auto stat=name.substr(0,plus);
+            int total=0;
+            for(int i=0;i<=index;++i){
+                const auto& s=info.steps[i].effect;
+                if(s.starts_with(stat+L"+"))total+=_wtoi(s.c_str()+plus+1);
+            }
+            return {L"能力提升",L"自身",L"",L"学到这一步，"+stat+L"累计提高 "+std::to_wstring(total)+L" 点。",{}};
+        }
+        return {L"特技",L"",L"",L"暂未收录这项效果。",{}};
+    }
+    // Replace only the explanatory text below the table. Keep every cell and action accessible.
+    bool drawStepTooltip(Graphics& g,const TalentInfo& info,Box box)const{
+        if(hoverStep<0 || hoverStep>=int(info.steps.size()))return false;
+        const auto& step=info.steps[hoverStep];
+        auto effect=stepEffect(info,hoverStep);
+        bool compact=box.h<100;
+        pill(g,box,0xff101b2b,gold);
+        spark(g,box.x+16,box.y+18,5,gold);
+        text(g,step.effect,box.x+26,box.y+6,compact?136:220,compact?14:16,gold,true);
+        if(!compact)text(g,std::to_wstring(step.sp)+L" SP",box.x+277,box.y+8,71,14,skyBlue,true);
+        std::wstring meta=effect.kind;
+        if(!effect.target.empty())meta+=L"  ·  "+effect.target;
+        if(!effect.cost.empty())meta+=L"  ·  "+effect.cost;
+        if(compact)text(g,meta,box.x+165,box.y+8,187,12,mint,true);
+        else text(g,meta,box.x+14,box.y+32,322,13,mint,true);
+        int bodyY=compact?31:54;
+        Font font(L"Microsoft YaHei",compact?13.f:14.f,FontStyleRegular,UnitPixel);
+        StringFormat fmt;
+        SolidBrush ink{Color(white)};
+        auto& desc=effect.description;
+        auto split=desc.find(L'。');
+        if(desc.size()>22 && split<21 && desc.size()-split>1 && desc.size()-split<=22)
+            desc.insert(split+1,L"\n");
+        g.DrawString(desc.c_str(),-1,&font,RectF(REAL(box.x+14),REAL(box.y+bodyY),REAL(box.w-28),REAL(box.h-bodyY)),&fmt,&ink);
+        return true;
+    }
+    void drawSkillSteps(Graphics& g,const TalentInfo& info,int firstY,unsigned matches=0){
+        constexpr int rowHeight=18;
+        if(info.steps.empty()){
+            Font font(L"Microsoft YaHei",13.f,FontStyleRegular,UnitPixel);
+            SolidBrush ink{Color(white)};
+            StringFormat fmt;fmt.SetTrimming(StringTrimmingEllipsisCharacter);
+            g.DrawString(info.summary.c_str(),-1,&font,RectF(480.f,REAL(firstY),334.f,REAL(rowHeight*5)),&fmt,&ink);
+            return;
+        }
+        text(g,L"悬停查看效果",729,firstY-23,96,12,soft);
+        const int rows=(int(info.steps.size())+1)/2;
+        for(int i=0;i<int(info.steps.size());++i){
+            const auto& step=info.steps[i];
+            int x=479+(i/rows)*172,y=firstY+(i%rows)*rowHeight;
+            Box cell{x-3,y-1,166,rowHeight};
+            stepHits.push_back(cell);
+            bool hot=hoverStep==i,emphasize=hot || (matches & (1u<<i));
+            if(hot)pill(g,cell,0xff3e352d,0xff957349);
+            text(g,std::to_wstring(step.sp)+L" SP",x,y,50,12,emphasize?gold:skyBlue,true);
+            text(g,step.effect,x+50,y-1,114,13,emphasize?gold:step.effect.find(L'+')!=std::wstring::npos?mint:white,emphasize);
+        }
+    }
+    void drawMonsterSkills(Graphics& g,const Book& book,Species id){
+        auto innate=innateSkill.find(id);
+        if(innate==innateSkill.end()){
+            text(g,L"未能读取这只怪物的技能资料",480,272,334,14,soft);
+            return;
+        }
+        const auto& name=innate->second;
+        auto it=talentInfo.find(name);
+        const TalentInfo* info=it==talentInfo.end()?nullptr:&it->second;
+        auto paragraph=[&](const std::wstring& line,int y,int height,DWORD ink){
+            Font f(L"Microsoft YaHei",13.f,FontStyleRegular,UnitPixel);
+            SolidBrush brush{Color(ink)};
+            StringFormat fmt;fmt.SetTrimming(StringTrimmingEllipsisCharacter);
+            g.DrawString(line.c_str(),-1,&f,RectF(480.f,REAL(y),334.f,REAL(height)),&fmt,&brush);
+        };
+        text(g,L"可习得的特技与效果",479,263,320,16,mint,true);
+        if(info)drawSkillSteps(g,*info,291);
+        else text(g,L"暂无技能详情",480,295,334,13,soft);
+        if(info && drawStepTooltip(g,*info,{470,385,354,116}))return;
+        rule(g,480,384,333);
+        std::wstring heading,detail;
+        if(info && !info->evo.empty()){
+            heading=L"技能进化";
+            detail=info->evo;
+        }else if(info && info->owners.size()>1){
+            heading=L"其他持有该技能的怪物";
+            for(auto other:info->owners)if(other!=id)
+                detail+=(detail.empty()?L"":L"、")+book.name(other);
+        }else{
+            heading=L"技能继承";
+            detail=L"用"+book.name(id)+L"作亲代，配种时可让子代继承「"+name+L"」。";
+        }
+        text(g,heading,480,389,322,14,gold,true);
+        paragraph(detail,410,40,white);
+        if(auto r=randomSkills.find(id);r!=randomSkills.end()){
+            rule(g,480,453,333);
+            text(g,L"随机技能",480,462,85,13,skyBlue,true);
+            std::wstring line;
+            for(const auto& skill:r->second)line+=(line.empty()?L"":L" / ")+skill;
+            text(g,line,558,462,258,13,white,true);
+            text(g,L"同种怪物的随机技能也可能不同。",480,482,334,12,soft);
         }
     }
     void drawTraitTooltip(Graphics& g,const std::wstring& trait) const {
@@ -481,7 +638,7 @@ struct Profiles {
             Font fb(L"Microsoft YaHei",12.f,FontStyleBold,UnitPixel);
             g.DrawString(evo.c_str(),-1,&fb,RectF(REAL(b.x+14),REAL(b.y+86),REAL(b.w-28),26.f),&fmt,&gb);
         }
-        text(g,L"点击技能反查自带此技能的全部怪物",b.x+14,b.y+b.h-21,b.w-28,11,skyBlue);
+        text(g,L"点击查看技能详情",b.x+14,b.y+b.h-21,b.w-28,11,skyBlue);
     }
 };
 }

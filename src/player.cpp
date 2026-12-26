@@ -48,6 +48,7 @@ int controlTest(){
     if(!std::filesystem::create_directory(root))return 10;
     ui.init(root);
     if(!ui.hwnd || !ui.book.load("data"))return 11;
+    ui.art.load("data");
     for(auto& [id,e]:ui.book.entries)ui.names[id]=e.label;
     auto s=std::make_shared<Snapshot>();
     s->visible={{1,"史莱姆",.5f,.5f}};
@@ -57,9 +58,17 @@ int controlTest(){
     auto click=[&](int x,int y){
         SendMessageW(ui.hwnd,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(int(x*ui.zoom),int(y*ui.zoom)));
     };
-    click(380,202);
+    auto press=[&](int action){
+        for(const auto& hit:ui.hits)if(hit.action==action){
+            auto b=hit.rect;
+            click(b.x+b.w/2,b.y+b.h/2);
+            return true;
+        }
+        return false;
+    };
+    if(!press(ui.inc))return 12;
     if(ui.pins.counts[1]!=3)return 12;
-    click(225,107);click(260,204);
+    click(225,107);if(!press(ui.dec))return 13;
     if(ui.tab!=ui.goals || ui.pins.counts[1]!=2)return 13;
     click(414,106);click(384,169);click(378,392);
     if(ui.tab!=ui.settings || ui.opts.mode!=2 || ui.opts.list)return 14;
@@ -69,17 +78,39 @@ int controlTest(){
     if(ui.query!=L"史莱姆")return 17;
     SetWindowTextW(ui.search,L"杀戮机器");
     if(ui.ids.empty() || ui.ids.front()!=10029)return 19;
-    click(390,202);
+    if(!press(ui.inc))return 20;
     if(ui.pins.counts[10029]!=1)return 20;
-    click(296,202);
+    if(!press(ui.detail))return 22;
     if(ui.selected!=10029)return 22;
-    click(392,202);
+    if(!press(ui.chooseRecipe))return 23;
     if(!ui.book.chosen.contains(10029))return 23;
     click(290,109);
     if(ui.tab!=ui.routes || ui.book.lines.empty())return 21;
     click(105,108);
     SendMessageW(ui.hwnd,WM_KEYDOWN,VK_TAB,0);
     if(ui.tab!=ui.skills || !IsWindowVisible(ui.search))return 18;
+    if(!press(ui.filter) || !ui.filterOpen || !press(ui.setSkillSource+4) || ui.skillIds.size()!=7)return 33;
+    click(96,214);
+    if(ui.filterOpen || ui.previewSkill!=ui.skillIds.front())return 34;
+    if(!press(ui.filter) || !press(ui.clearFilter) || ui.skillIds.size()!=318)return 35;
+    if(!press(ui.setEffect+1) || !press(ui.setScope+1) || ui.skillIds.size()!=34)return 41;
+    if(!press(ui.clearFilter) || ui.skillIds.size()!=318)return 42;
+    SetWindowTextW(ui.search,L"群奶");
+    if(ui.skillIds.size()!=34 || ui.art.talentOrder.at(ui.previewSkill)!=L"白龙王")return 43;
+    SetWindowTextW(ui.search,L"");
+    SendMessageW(ui.search,WM_KEYDOWN,VK_ESCAPE,0);
+    if(ui.filterOpen || !ui.opened())return 36;
+    auto moveMouse=[&](int x,int y){
+        SendMessageW(ui.hwnd,WM_MOUSEMOVE,0,MAKELPARAM(int(x*ui.zoom),int(y*ui.zoom)));
+    };
+    click(96,214);moveMouse(270,280);
+    if(!ui.skillLocked || ui.previewSkill!=ui.skillIds.front())return 37;
+    moveMouse(545,207);
+    if(ui.art.hoverStep!=1 || ui.art.talentOrder.at(ui.previewSkill)!=L"史莱姆源力")return 38;
+    moveMouse(750,241);
+    if(ui.art.hoverStep!=7)return 39;
+    SendMessageW(ui.hwnd,WM_MOUSELEAVE,0,0);
+    if(ui.art.hoverStep!=-1)return 40;
     click(350,106);click(389,203);
     if(ui.tab!=ui.medals || ui.tracked!=1)return 24;
     click(777,32);
@@ -92,6 +123,15 @@ int controlTest(){
     if(!cached || cached->lookup(10029).owned!=3 || cached->lookup(10030).owned)return 27;
     ui.offline=true;ui.tab=ui.nearby;ui.show(GetDesktopWindow(),cached);
     if(ui.ids.size()!=1 || ui.ids.front()!=10029)return 28;
+    for(int target=ui.nearby;target<=ui.settings;++target){
+        SendMessageW(ui.hwnd,ui.openPageMessage,target,0);
+        if(ui.tab!=target || !ui.opened() || ui.requestedTab)return 30;
+    }
+    SendMessageW(ui.hwnd,ui.openPageMessage,ui.close,0);
+    if(ui.tab!=ui.settings || !ui.opened())return 31;
+    ui.offline=false;
+    SendMessageW(ui.hwnd,ui.openPageMessage,ui.skills,0);
+    if(ui.requestedTab!=ui.skills)return 32;
     ui.dismiss(false);
     std::ofstream(root/L"ranch.txt")<<"DQM4-26482399 2026 12 24 1 1 1";
     if(loadStock(root,ui))return 29;
@@ -100,6 +140,7 @@ int controlTest(){
     std::filesystem::remove(root/L"medals.ini");
     std::filesystem::remove(root/L"route.ini");
     std::filesystem::remove(root/L"display.ini");std::filesystem::remove(root/L"targets.txt");
+    std::filesystem::remove(root/L"skills.txt");
     std::filesystem::remove(root);
     return 0;
 }
@@ -124,7 +165,7 @@ int offlineBook(int page){
     }
     ui.tab=page;
     ui.show(GetDesktopWindow(),loadStock(std::filesystem::path(exe).parent_path(),ui));ui.game=nullptr;
-    if(page==ui.dex)SetFocus(ui.search);
+    if(page==ui.dex || page==ui.skills || page==ui.medals)SetFocus(ui.search);
     MSG msg{};
     while(ui.opened() && GetMessageW(&msg,nullptr,0,0)>0){
         if(msg.message==WM_SYSKEYDOWN && msg.wParam==VK_F10){ui.dismiss();break;}
@@ -172,7 +213,6 @@ int run(bool test,DWORD pid){
     int result=0;
     uint64_t saveAt=0;
     std::future<bool> pending;
-    wire::Handle menu(test?nullptr:CreateEventW(nullptr,FALSE,FALSE,L"Local\\DQM4.Journal.Menu"));
     for(;;){
         if(session.h && WaitForSingleObject(session.h,0)!=WAIT_TIMEOUT)break;
         bool toggle=false;
@@ -202,8 +242,11 @@ int run(bool test,DWORD pid){
                 }catch(const std::exception&){if(log.is_open())log<<"Ranch snapshot unavailable\n";}
             }
         }
-        if(menu.h && WaitForSingleObject(menu.h,0)==WAIT_OBJECT_0){
-            layer.clear();ui.tab=ui.dex;ui.show(h?h:GetDesktopWindow(),active?s:nullptr);ui.game=h;
+        if(ui.requestedTab){
+            int target=ui.requestedTab;ui.requestedTab=0;
+            layer.clear();ui.tab=target;
+            ui.show(h?h:GetDesktopWindow(),active?s:nullptr);ui.game=h;
+            ui.openPage(target);
         }
         if(!test){
             bool focused=GetForegroundWindow()==ui.hwnd;
