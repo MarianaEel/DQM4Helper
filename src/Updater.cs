@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
-using System.IO.Compression;
+using System.Threading;
 using System.Net;
 using System.Text;
 using System.Threading.Tasks;
@@ -11,7 +11,7 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 sealed partial class Journal {
-    const string CurrentVersion="v0.18.0";
+    const string CurrentVersion=UpdatePackage.Version;
     const string RepoPrefix="https://github.com/MarianaEel/DQM4Helper/";
     const string ReleaseApi="https://api.github.com/repos/MarianaEel/DQM4Helper/releases/latest";
 
@@ -19,25 +19,14 @@ sealed partial class Journal {
     bool checkingUpdate,updatingApp,hasUpdate;
     string latestTag,latestNotes,latestZipUrl,latestHtmlUrl;
 
-    static int[] ParseVer(string tag){
-        var res=new int[3];
-        if(string.IsNullOrWhiteSpace(tag))return res;
-        string s=tag.Trim();
-        if(s.StartsWith("v",StringComparison.OrdinalIgnoreCase))s=s.Substring(1);
-        int dash=s.IndexOf('-');
-        if(dash>=0)s=s.Substring(0,dash);
-        var parts=s.Split('.');
-        for(int i=0;i<3 && i<parts.Length;i++)Int32.TryParse(parts[i],out res[i]);
-        return res;
+    static string PackageUrl(string tag){
+        return RepoPrefix+"releases/download/"+tag+"/"+UpdatePackage.ZipName(tag);
     }
 
     static bool IsNewer(string candidate,string current){
-        var a=ParseVer(candidate);
-        var b=ParseVer(current);
-        for(int i=0;i<3;i++){
-            if(a[i]!=b[i])return a[i]>b[i];
-        }
-        return false;
+        Version a,b;
+        return candidate.StartsWith("v",StringComparison.Ordinal) &&
+            Version.TryParse(candidate.Substring(1),out a) && Version.TryParse(current.Substring(1),out b) && a>b;
     }
 
     void OnUpdateClick(){
@@ -49,10 +38,11 @@ sealed partial class Journal {
     void CheckUpdateAsync(bool silent){
         if(checkingUpdate || updatingApp)return;
         checkingUpdate=true;
+        updateBtn.Enabled=false;
+        if(!hasUpdate)updateBtn.Text="检查中…";
         if(!silent){
             status.ForeColor=Soft;
             status.Text="正在检查 GitHub 最新版本（当前 "+CurrentVersion+"）…";
-            if(updateBtn!=null)updateBtn.Text="检查中…";
         }
         Task.Run(delegate{
             string tag=null,notes=null,zipUrl=null,htmlUrl=null,err=null;
@@ -74,22 +64,19 @@ sealed partial class Journal {
                         if(obj.TryGetValue("tag_name",out v) && v!=null)tag=v.ToString().Trim();
                         if(obj.TryGetValue("body",out v) && v!=null)notes=v.ToString().Trim();
                         if(obj.TryGetValue("html_url",out v) && v!=null)htmlUrl=v.ToString().Trim();
-                        if(obj.TryGetValue("assets",out v) && v is System.Collections.ArrayList){
-                            foreach(var item in (System.Collections.ArrayList)v){
-                                var asset=item as Dictionary<string,object>;
-                                if(asset==null)continue;
-                                object nameObj,urlObj;
-                                if(asset.TryGetValue("name",out nameObj) && asset.TryGetValue("browser_download_url",out urlObj)
-                                   && nameObj!=null && urlObj!=null){
-                                    string aname=nameObj.ToString();
-                                    string aurl=urlObj.ToString();
-                                    if(aname.EndsWith(".zip",StringComparison.OrdinalIgnoreCase)
-                                       && aurl.StartsWith(RepoPrefix,StringComparison.OrdinalIgnoreCase)){
-                                        zipUrl=aurl;
-                                        break;
-                                    }
+                        if(!string.IsNullOrEmpty(tag)){
+                            var expected=PackageUrl(tag);
+                            bool zip=false,checksum=false;
+                            if(obj.TryGetValue("assets",out v) && v is System.Collections.IEnumerable){
+                                foreach(var item in (System.Collections.IEnumerable)v){
+                                    var asset=item as Dictionary<string,object>;
+                                    object url;
+                                    if(asset==null || !asset.TryGetValue("browser_download_url",out url))continue;
+                                    zip|=expected.Equals(url);
+                                    checksum|=(expected+".sha256").Equals(url);
                                 }
                             }
+                            if(zip && checksum)zipUrl=expected;
                         }
                     }
                 }
@@ -111,9 +98,9 @@ sealed partial class Journal {
                         if(!string.IsNullOrEmpty(loc) && loc.StartsWith(RepoPrefix+"releases/tag/",StringComparison.OrdinalIgnoreCase)){
                             string t=loc.Substring((RepoPrefix+"releases/tag/").TrimEnd('/').Length+1).Trim('/');
                             if(t.StartsWith("v",StringComparison.OrdinalIgnoreCase) && t.Length>=4){
+                                zipUrl=PackageUrl(t);
                                 tag=t;
                                 htmlUrl=loc;
-                                zipUrl=RepoPrefix+"releases/download/"+t+"/DQM4Helper-"+t+"-win-x64.zip";
                                 err=null;
                             }
                         }
@@ -126,8 +113,9 @@ sealed partial class Journal {
             try{
                 BeginInvoke((Action)delegate{
                     checkingUpdate=false;
+                    updateBtn.Enabled=!busy && !updatingApp;
                     if(err!=null || string.IsNullOrEmpty(tag)){
-                        if(updateBtn!=null)updateBtn.Text=hasUpdate?"新版 "+latestTag:"检查更新";
+                        if(updateBtn!=null)updateBtn.Text=hasUpdate?"新版 "+latestTag:"检查手记更新";
                         if(!silent){
                             status.ForeColor=Gold;
                             status.Text="检查更新失败（无法连接 GitHub），可稍后重试。";
@@ -136,6 +124,7 @@ sealed partial class Journal {
                     }
                     if(IsNewer(tag,CurrentVersion)){
                         hasUpdate=true;
+                        updateBtn.Visible=true;
                         latestTag=tag;
                         latestNotes=notes??"";
                         latestZipUrl=zipUrl;
@@ -143,11 +132,12 @@ sealed partial class Journal {
                             ?htmlUrl:RepoPrefix+"releases/latest";
                         if(updateBtn!=null){updateBtn.Text="新版 "+tag;updateBtn.Invalidate();}
                         status.ForeColor=Gold;
-                        status.Text="发现新版本 "+tag+"（当前 "+CurrentVersion+"），点击顶部「新版 "+tag+"」一键更新。";
+                        status.Text="发现新版本 "+tag+"（当前 "+CurrentVersion+"），点击顶部「新版 "+tag+"」查看更新内容。";
                         if(!silent)PromptAndApplyUpdate();
                     }else{
                         hasUpdate=false;
-                        if(updateBtn!=null)updateBtn.Text="检查更新";
+                        updateBtn.Visible=maintenance;
+                        if(updateBtn!=null)updateBtn.Text="检查手记更新";
                         if(!silent){
                             status.ForeColor=Color.FromArgb(121,223,194);
                             status.Text="当前已是最新版本（"+CurrentVersion+"）。";
@@ -159,7 +149,7 @@ sealed partial class Journal {
     }
 
     void PromptAndApplyUpdate(){
-        if(!hasUpdate || updatingApp)return;
+        if(!hasUpdate || updatingApp || busy)return;
         string summaryNotes=latestNotes??"";
         if(summaryNotes.Length>360)summaryNotes=summaryNotes.Substring(0,360)+"…";
         if(string.IsNullOrWhiteSpace(summaryNotes))summaryNotes="包含最新功能优化与问题修复。";
@@ -178,6 +168,7 @@ sealed partial class Journal {
             return;
         }
         if(choice!=DialogResult.Yes)return;
+        if(busy || cachingPortraits){Problem("请等待当前操作完成后再更新。");return;}
         if(GameId()!=0){
             Problem("请先保存并完全退出游戏，再执行自动更新（避免游戏插件文件被占用）。");
             return;
@@ -187,21 +178,30 @@ sealed partial class Journal {
 
     void StartAutoUpdate(string zipUrl,string tag){
         updatingApp=true;
-        foreach(Control c in Controls)if(c is Tile && !((Tile)c).system)c.Enabled=false;
+        SetActions();
         status.ForeColor=Gold;
         status.Text="正在下载 "+tag+" 更新包…";
         if(updateBtn!=null)updateBtn.Text="更新中…";
-        string appRoot=Root.TrimEnd('\\','/');
-        string exePath=Application.ExecutablePath;
+        string appRoot=Root;
         int selfPid=Process.GetCurrentProcess().Id;
 
         Task.Run(delegate{
             string tempDir=Path.Combine(Path.GetTempPath(),"DQM4Helper_update_"+Guid.NewGuid().ToString("N"));
             string zipPath=Path.Combine(tempDir,"update.zip");
-            string stageDir=Path.Combine(tempDir,"stage");
             try{
                 Directory.CreateDirectory(tempDir);
                 ServicePointManager.SecurityProtocol=(SecurityProtocolType)3072 | SecurityProtocolType.Tls12;
+                if(zipUrl!=PackageUrl(tag))throw new InvalidDataException("下载地址与版本不符。");
+                var checksum=(HttpWebRequest)WebRequest.Create(zipUrl+".sha256");
+                checksum.UserAgent="DQM4Helper/"+CurrentVersion;
+                checksum.Timeout=checksum.ReadWriteTimeout=15000;
+                string digest;
+                using(var resp=checksum.GetResponse())
+                using(var reader=new StreamReader(resp.GetResponseStream(),Encoding.ASCII)){
+                    var buf=new char[256];
+                    int count=reader.ReadBlock(buf,0,buf.Length);
+                    digest=UpdatePackage.ParseChecksum(new string(buf,0,count),tag);
+                }
                 var req=(HttpWebRequest)WebRequest.Create(zipUrl);
                 req.UserAgent="DQM4Helper/"+CurrentVersion;
                 req.Timeout=20000;
@@ -213,6 +213,7 @@ sealed partial class Journal {
                     var buf=new byte[32768];
                     int n,lastPct=-1;
                     while((n=input.Read(buf,0,buf.Length))>0){
+                        if(read+n>UpdatePackage.MaxDownload)throw new InvalidDataException("更新包过大。");
                         output.Write(buf,0,n);
                         read+=n;
                         if(total>0){
@@ -224,42 +225,32 @@ sealed partial class Journal {
                         }
                     }
                 }
-                try{BeginInvoke((Action)(()=>{status.Text="正在解压并准备应用更新…";}));}catch(InvalidOperationException){}
-                ZipFile.ExtractToDirectory(zipPath,stageDir);
-                string srcRoot=stageDir;
-                if(!File.Exists(Path.Combine(srcRoot,"原野手记.exe"))){
-                    var dirs=Directory.GetDirectories(stageDir);
-                    if(dirs.Length==1 && File.Exists(Path.Combine(dirs[0],"原野手记.exe")))srcRoot=dirs[0];
-                }
-                if(!File.Exists(Path.Combine(srcRoot,"原野手记.exe")))
-                    throw new InvalidOperationException("更新包格式异常，未找到 原野手记.exe");
-
-                string scriptPath=Path.Combine(tempDir,"apply.ps1");
-                string ps=
-                    "$ErrorActionPreference='Stop'\r\n"+
-                    "$pidToWait="+selfPid+"\r\n"+
-                    "for($i=0;$i -lt 60;$i++){ if(-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)){ break }; Start-Sleep -Milliseconds 250 }\r\n"+
-                    "$src='"+srcRoot.Replace("'","''")+"'\r\n"+
-                    "$dst='"+appRoot.Replace("'","''")+"'\r\n"+
-                    "Get-ChildItem -Path $src -Recurse -File | ForEach-Object {\r\n"+
-                    "  $rel=$_.FullName.Substring($src.Length).TrimStart('\\','/')\r\n"+
-                    "  $target=Join-Path $dst $rel\r\n"+
-                    "  $dir=Split-Path $target -Parent\r\n"+
-                    "  if(-not (Test-Path $dir)){ New-Item -ItemType Directory -Path $dir -Force | Out-Null }\r\n"+
-                    "  Copy-Item -Path $_.FullName -Destination $target -Force\r\n"+
-                    "}\r\n"+
-                    "Start-Process -FilePath '"+exePath.Replace("'","''")+"' -WorkingDirectory $dst\r\n"+
-                    "Start-Sleep -Seconds 1\r\n"+
-                    "Remove-Item -Path '"+tempDir.Replace("'","''")+"' -Recurse -Force -ErrorAction SilentlyContinue\r\n";
-                File.WriteAllText(scriptPath,ps,new UTF8Encoding(true));
-
+                BeginInvoke((Action)(()=>{status.Text="正在检查 SHA-256 和更新包文件清单…";}));
+                UpdatePackage.Verify(zipPath,digest);
+                // Fixed command, with paths and metadata passed as data, never as script text.
+                const string command=
+                    "$ErrorActionPreference='Stop';"+
+                    "Add-Type -AssemblyName System.Windows.Forms,System.IO.Compression;"+
+                    "[void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($env:DQM_UPDATE_EXE));"+
+                    "$ready=[Threading.EventWaitHandle]::OpenExisting($env:DQM_UPDATE_READY);"+
+                    "[void]$ready.Set();$ready.Dispose();"+
+                    "[UpdatePackage]::RunWorker($env:DQM_UPDATE_ROOT,$env:DQM_UPDATE_ZIP,$env:DQM_UPDATE_HASH,[int]$env:DQM_UPDATE_PID)";
                 var psi=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe"),
-                    "-NoLogo -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \""+scriptPath+"\""){
-                    UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=tempDir
+                    "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -Command \""+command+"\""){
+                    UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=appRoot
                 };
                 psi.EnvironmentVariables.Remove("PSModulePath");
-                Process.Start(psi);
-
+                psi.EnvironmentVariables["DQM_UPDATE_EXE"]=Application.ExecutablePath;
+                psi.EnvironmentVariables["DQM_UPDATE_ROOT"]=appRoot;
+                psi.EnvironmentVariables["DQM_UPDATE_ZIP"]=zipPath;
+                psi.EnvironmentVariables["DQM_UPDATE_HASH"]=digest;
+                psi.EnvironmentVariables["DQM_UPDATE_PID"]=selfPid.ToString();
+                string signal=@"Local\DQM4.Update."+Guid.NewGuid().ToString("N");
+                psi.EnvironmentVariables["DQM_UPDATE_READY"]=signal;
+                using(var ready=new EventWaitHandle(false,EventResetMode.ManualReset,signal))
+                using(var worker=Process.Start(psi)){
+                    if(!ready.WaitOne(15000))throw new IOException("无法启动更新程序。");
+                }
                 BeginInvoke((Action)delegate{
                     quit=true;
                     Close();
@@ -269,8 +260,8 @@ sealed partial class Journal {
                 if(!IsDisposed)try{
                     BeginInvoke((Action)delegate{
                         updatingApp=false;
-                        foreach(Control c in Controls)if(c is Tile)c.Enabled=true;
-                        if(updateBtn!=null)updateBtn.Text=hasUpdate?"新版 "+latestTag:"检查更新";
+                        SetActions();
+                        if(updateBtn!=null)updateBtn.Text=hasUpdate?"新版 "+latestTag:"检查手记更新";
                         Problem("自动更新失败："+ex.Message);
                     });
                 }catch(InvalidOperationException){}

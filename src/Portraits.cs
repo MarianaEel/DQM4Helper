@@ -104,7 +104,7 @@ sealed partial class Journal {
         catch(IOException){}catch(UnauthorizedAccessException){}
         string msg = "检测到本机尚未缓存怪物头像。\r\n\r\n" +
             "是否现在从社区攻略站（GameWith）下载头像并缓存到本机 build\\wiki-icons？\r\n" +
-            "（仅保存在你自己的电脑，完成后图鉴离线秒开，不依赖 Python；选「否」则纯本地无图运行，之后随时可在「插件管理」里重新缓存。）";
+            "（仅保存在你自己的电脑，完成后图鉴离线秒开，不依赖 Python；选「否」则纯本地无图运行，之后随时可在「设置」里重新缓存。）";
         if(MessageBox.Show(this, msg, "缓存怪物头像", MessageBoxButtons.YesNo,
             MessageBoxIcon.Question, MessageBoxDefaultButton.Button1) == DialogResult.Yes){
             StartPortraitCache();
@@ -219,7 +219,7 @@ sealed partial class Journal {
                         status.ForeColor = finalOk > 0 ? Gold : System.Drawing.Color.FromArgb(255,166,142);
                         status.Text = finalOk > 0
                             ? "本地头像已就绪 " + finalOk + " / " + total + "（本次新增 " + finalAdded + " 张" + (missing > 0 ? "，" + missing + " 张源站暂缺" : "") + "）。"
-                            : "头像下载失败，请检查网络连接或稍后在「插件管理」重试。";
+                            : "头像下载失败，请检查网络连接或稍后在「设置」重试。";
                     }));
             }catch(ObjectDisposedException){}catch(InvalidOperationException){}
         });

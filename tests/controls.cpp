@@ -91,11 +91,11 @@ int main(){
         assert(c.art.matches(10003,L"电击秘诀"));
         c.act(Controls::medals);assert(c.ids.size()==36);
         c.act(Controls::onlyPots);assert(c.ids.size()==9);
-        c.act(Controls::spotFilter);assert(c.ids.size()==2);
-        c.act(Controls::spotFilter);assert(c.ids.size()==7);
+        c.act(Controls::setSpotSource+1);assert(c.ids.size()==2);
+        c.act(Controls::setSpotSource+2);assert(c.ids.size()==7);
         render(L"build/pots.png");
-        c.act(Controls::spotFilter);c.act(Controls::onlyPots);assert(c.ids.size()==36);
-        c.act(Controls::trackSpot,4);c.act(Controls::spotFilter);assert(c.ids.size()==21);
+        c.act(Controls::setSpotSource+0);c.act(Controls::onlyPots);assert(c.ids.size()==36);
+        c.act(Controls::trackSpot,4);c.act(Controls::setSpotSource+1);assert(c.ids.size()==21);
         render(L"build/medals.png");
         {
             using namespace treasure;
@@ -108,12 +108,15 @@ int main(){
             render(L"build/medals-live-demo.png");
             assert(c.updateScan(false,f,{}) && !c.stars && !c.questions);
         }
-        c.act(Controls::spotFilter);assert(c.ids.size()==15);
+        c.act(Controls::setSpotSource+2);assert(c.ids.size()==15);
         c.tracked=0;c.readMedals();assert(c.tracked==4);
         c.spotQuery=L"沉船";c.populate();assert(c.ids.size()==8);
-        c.act(Controls::spotFilter);assert(c.ids.size()==10);
-        c.act(Controls::next);assert(c.page==1);
-        c.act(Controls::prev);
+        c.act(Controls::setSpotSource+0);assert(c.ids.size()==10);
+        c.act(Controls::mode+2);
+        c.act(Controls::next);assert(c.page==1 && c.opts.mode==2);
+        c.act(Controls::prev);assert(c.page==0 && c.opts.mode==2);
+        o.load(root/L"display.ini");assert(o.mode==2);
+        c.act(Controls::mode);assert(c.page==0);
         auto renderButtons=[&](){
             Bitmap buffer(Controls::width,Controls::height);Graphics canvas(&buffer);c.paint(canvas);
         };
@@ -139,9 +142,77 @@ int main(){
         press(105,105);assert(c.tab==Controls::dex && c.ids.size()==580);
         press(160,105);assert(c.tab==Controls::skills && c.skillIds.size()==318);
         c.skillQuery=L"混沌术士";c.populate();assert(c.skillIds.size()>=1);
+        assert(c.art.talentOrder.at(c.skillIds.front())==L"混沌术士");
+        c.skillQuery.clear();c.populate();
+        press(360,155);assert(c.filterOpen && c.skillFilter==0 && c.skillIds.size()==318);
+        render(L"build/skill-filter.png");
+        assert((c.sourceCounts==std::array<int,5>{318,232,25,54,7}));
+        press(648,387);assert(c.filterOpen && c.skillIds.size()==7);
+        press(744,520);assert(!c.filterOpen && c.skillIds.size()==7);
+        render(L"build/skill-reward.png");
+        c.act(Controls::next);assert(c.page==1);
+        press(360,155);press(754,353);assert(c.skillIds.size()==25 && !c.page);
+        press(360,155);render(L"build/skill-random.png");
+        press(360,155);press(526,386);assert(c.skillIds.size()==54);
+        press(648,353);assert(c.skillIds.size()==232);
+        c.skillQuery=L"史莱姆源力";c.populate();
+        assert(!c.skillIds.empty() && c.sourceCounts[1]==int(c.skillIds.size()));
+        press(648,387);assert(c.skillIds.empty() && c.sourceCounts[1]>0);
+        press(520,520);assert(c.filterOpen && !c.skillFilter && c.skillQuery==L"史莱姆源力" && !c.skillIds.empty());
+        c.skillQuery.clear();c.populate();
+        press(640,448);assert(c.skillState()==1 && c.skillIds.empty());
+        press(745,448);assert(c.skillState()==2 && c.skillIds.size()==318);
+        press(520,520);press(744,520);assert(!c.filterOpen && !c.skillState() && c.skillIds.size()==318);
+        press(360,155);press(601,171);press(579,297);
+        assert(c.skillEffect==1 && c.skillScope==1 && c.skillIds.size()==34);
+        const auto heals=c.skillIds;
+        assert(c.art.talentOrder.at(heals.front())==L"白龙王" && c.skillMatches[heals.front()].sp==20);
+        assert(c.skillMatchLine(heals.front()).find(L"26 MP")!=std::wstring::npos);
+        assert(c.skillMatchLine(heals.back()).find(L"下回合")!=std::wstring::npos);
+        for(size_t i=0;i<c.art.talentOrder.size();++i){
+            const auto& ti=c.art.talentInfo.at(c.art.talentOrder[i]);
+            unsigned mask=0;
+            for(size_t j=0;j<ti.steps.size();++j){
+                const auto& name=ti.steps[j].effect;
+                if(name==L"贝霍玛拉" || name==L"贝霍玛曾" || name==L"治愈之雨")mask|=1u<<j;
+            }
+            assert(c.skillMatches[i].mask==mask);
+            assert((std::find(heals.begin(),heals.end(),int(i))!=heals.end())==(mask!=0));
+        }
+        render(L"build/skill-healing-filter.png");
+        press(645,352);assert(c.skillIds.size()==size_t(c.sourceCounts[1]) && c.sourceCounts[0]==34);
+        press(525,354);press(642,448);assert(c.skillIds.empty() && c.stateCounts[0]==34);
+        press(526,448);press(744,520);assert(!c.filterOpen && c.skillIds==heals);
+        render(L"build/skill-healing.png");
+        c.act(Controls::clearFilter);assert(!c.skillEffect && !c.skillScope);
+        for(auto q:{L"全体回血",L"群奶",L"全队加血",L"全体 治疗",L"群体恢复ＨＰ",L"群疗",L"给全队回血",L"全体回hp",L"全体回 HP",L"全体 HP 恢复"}){
+            c.skillQuery=q;c.populate();assert(c.skillIds==heals);
+        }
+        c.skillQuery=L"全体恢复";c.populate();
+        assert(c.art.talentOrder.at(c.skillIds.front())==L"全体恢复" && c.skillMatches[c.skillIds.front()].count==3);
+        c.skillQuery=L"全体复活";c.populate();assert(!c.skillIds.empty());
+        for(auto i:c.skillIds)assert(c.skillMatchLine(i).find(L"美加扎尔")!=std::wstring::npos);
+        c.skillQuery=L"贝霍玛拉";c.populate();
+        assert(!c.skillIds.empty() && c.skillIds.size()<heals.size());
+        for(auto i:c.skillIds)assert(c.skillMatches[i].count==1 && c.skillMatchLine(i).find(L"贝霍玛拉")!=std::wstring::npos);
+        c.skillQuery=L"霍伊米";c.act(Controls::setScope+1);assert(c.skillIds.empty());
+        c.act(Controls::clearFilter);assert(!c.skillIds.empty());
+        c.previewSkill=-1;c.skillQuery=L"超恢复sp";c.populate();
+        assert(c.art.talentOrder.at(c.previewSkill)==L"超恢复ＳＰ");
         render(L"build/skills.png");
+        c.skillQuery=L"娱乐家";c.populate();renderButtons();
+        c.art.hoverStep=c.art.stepAt(739,242);
+        assert(c.art.hoverStep==7 && c.art.talentOrder.at(c.previewSkill)==L"娱乐家");
+        render(L"build/ability-long.png");
+        c.act(Controls::filter);renderButtons();assert(c.art.stepHits.empty() && c.art.hoverStep==-1);
+        c.act(Controls::filter);
         c.skillQuery.clear();c.populate();
         press(350,105);assert(c.tab==Controls::medals && c.ids.size()==10);
+        press(360,155);press(746,263);assert(c.filterOpen && c.spotView==2 && c.ids.size()==8);
+        render(L"build/medal-filter.png");
+        press(572,355);assert(c.potsOnly);
+        press(520,520);assert(c.spotView==0 && !c.potsOnly && c.spotQuery==L"沉船" && c.ids.size()==10);
+        press(745,520);assert(!c.filterOpen);
         renderButtons();c.navigate(VK_DOWN);c.navigate(VK_DOWN);c.navigate(VK_RETURN);
         assert(c.tracked==5);
         assert(medalCandidate(10020) && medalCandidate(10292) && medalCandidate(10304) && medalCandidate(10370) && !medalCandidate(10282) && !medalCandidate(10097));
@@ -159,7 +230,7 @@ int main(){
         c.act(Controls::setFamily+2);
         c.act(Controls::setSort+3);
         render(L"build/dex-filter.png");
-        c.act(Controls::clearDexFilter);c.act(Controls::filter);assert(!c.filterOpen && c.ids.size()==580);
+        c.act(Controls::clearFilter);c.act(Controls::filter);assert(!c.filterOpen && c.ids.size()==580);
         c.previewId=10003;
         c.selectRow(2);assert(c.locked && c.previewId==10003);
         c.selectRow(2);assert(!c.locked);
@@ -167,6 +238,53 @@ int main(){
         assert(!c.art.traitDesc.empty() && c.art.innateSkill.size()==580 && !c.art.talentInfo.empty());
         c.hoverTrait=L"电击秘诀";render(L"build/trait-tip.png");c.hoverTrait.clear();
         c.hoverSkill=true;render(L"build/skill-tip.png");c.hoverSkill=false;
+        press(569,228);
+        assert(c.infoMode==Controls::monsterSkills && c.art.skillHitName==L"史莱姆源力");
+        size_t milestoneCount=0;
+        for(const auto& [name,info]:c.art.talentInfo){
+            assert(!info.steps.empty() && info.steps.size()<=10);
+            milestoneCount+=info.steps.size();
+            for(int i=0;i<int(info.steps.size());++i){
+                auto& key=info.steps[i].effect;
+                auto effect=c.art.stepEffect(info,i);
+                assert(!effect.description.empty() && !effect.target.empty());
+                if(key.find(L'+')==std::wstring::npos)assert(c.art.abilities.contains(key));
+                else assert(effect.kind==L"能力提升" && effect.cost.empty());
+            }
+        }
+        assert(milestoneCount==2890 && c.art.abilities.size()==253);
+        for(const auto& [name,a]:c.art.abilities){
+            assert(std::any_of(std::begin(Controls::effects)+1,std::end(Controls::effects),[&](auto t){return a.tags.contains(t);}));
+            assert(std::any_of(std::begin(Controls::scopes)+1,std::end(Controls::scopes),[&](auto t){return a.target.find(t)!=std::wstring::npos;}));
+        }
+        assert(c.art.abilities.at(L"霍伊米").cost==L"3 MP");
+        assert(c.art.abilities.at(L"ＨＰ自动恢复").kind==L"被动特性");
+        assert(c.art.abilities.at(L"混乱攻击").kind==L"打击");
+        const auto& slime=c.art.talentInfo.at(L"史莱姆源力").steps;
+        assert(slime.front().sp==3 && slime.front().effect==L"美拉");
+        assert(slime.back().sp==100 && slime.back().effect==L"ＨＰ自动恢复");
+        assert(c.art.talentInfo.at(L"暗之心").steps.at(3).effect==L"最大MP+4");
+        assert(c.art.randomSkills.at(10003).size()==2);
+        render(L"build/dex-skills.png");
+        assert(c.art.stepHits.size()==8 && c.art.stepAt(645,299)==-1);
+        c.art.hoverStep=c.art.stepAt(552,313);assert(c.art.hoverStep==1);
+        render(L"build/ability-heal.png");
+        c.art.hoverStep=c.art.stepAt(759,353);assert(c.art.hoverStep==7);
+        render(L"build/ability-passive.png");
+        press(720,525);assert(c.pins.hasSkill(L"史莱姆源力") && !c.saveError);
+        press(720,525);assert(!c.pins.hasSkill(L"史莱姆源力"));
+        std::filesystem::remove(root/L"skills.txt");
+        press(560,525);assert(c.tab==Controls::dex && c.query==L"史莱姆源力" && c.ids.size()==2);
+        c.query.clear();c.populate();c.previewId=10004;
+        render(L"build/dex-evolution.png");
+        c.art.hoverStep=c.art.stepAt(753,333);assert(c.art.hoverStep==6);
+        assert(c.art.stepEffect(c.art.talentInfo.at(L"暗之心"),6).description.find(L"12")!=std::wstring::npos);
+        render(L"build/ability-bonus.png");
+        assert(c.art.skillHitName==L"暗之心" && c.infoMode==Controls::monsterSkills);
+        c.act(Controls::filter);renderButtons();assert(c.art.skillHitName.empty());
+        c.act(Controls::filter);c.previewId=10003;
+        press(494,228);assert(c.infoMode==Controls::attributes);
+        std::cout<<"Dex skill tab, random skills, owner lookup and wishlist OK\n";
         for(Species id=10001;id<=10005;++id){
             if(std::filesystem::exists(std::filesystem::path("build/wiki-icons")/(std::to_string(id-10000)+".png")))
                 assert(c.art.custom.at(id));
@@ -185,7 +303,7 @@ int main(){
         c.query=L"#29";c.populate();assert(c.ids==std::vector<Species>{10029});
         c.query=L"枯木地区 夜晚";c.populate();
         assert(std::find(c.ids.begin(),c.ids.end(),10003u)!=c.ids.end());
-        c.previewId=10003;press(608,228);assert(c.infoMode==Controls::habitats);
+        c.previewId=10003;press(669,228);assert(c.infoMode==Controls::habitats);
         render(L"build/habitats.png");
         press(755,229);assert(c.infoMode==Controls::uses);
         render(L"build/uses.png");
@@ -216,21 +334,33 @@ int main(){
         s->inventory[10271]={Record::recruited,2};
         s->inventory[10029]={Record::seen,0};
         c.act(Controls::inc,10029);
+        c.act(Controls::startBindSkill,10029);assert(c.tab==Controls::skills && c.bindMonster==10029);
+        c.previewTalent(0,true);c.previewTalent(1,false);assert(c.previewSkill==0 && c.skillLocked);
+        renderButtons();c.art.hoverStep=c.art.stepAt(538,240);assert(c.art.hoverStep==0);
+        render(L"build/ability-loadout.png");
+        c.skillQuery=L"娱乐家";c.populate();renderButtons();c.art.hoverStep=c.art.stepAt(741,294);
+        assert(c.art.hoverStep==7);render(L"build/ability-loadout-long.png");
+        c.skillQuery.clear();c.populate();
+        c.act(Controls::filter);c.act(Controls::setSkillState+1);
+        assert(c.filterOpen && c.skillIds.empty() && c.loadoutFilter==1 && c.wishlistFilter==0);
+        c.act(Controls::filter);
+        render(L"build/skill-bind-empty.png");
+        c.act(Controls::finishBindSkill);assert(c.tab==Controls::dex && c.selected==10029 && !c.bindMonster);
         c.act(Controls::goals);render(L"build/goals.png");
         assert(c.art.custom.contains(10029));
         c.act(Controls::routes);
         assert(c.book.plan.steps.size()==1 && c.book.plan.used[10271]==2 && c.book.plan.missing.empty());
         render(L"build/routes.png");
-        assert(c.book.nextAction.starts_with(L"数量齐"));
+        assert(c.book.nextAction.starts_with(L"亲代已齐"));
         c.act(Controls::inspectRecipe,10029);c.act(Controls::chooseRecipe,0);
         assert(c.book.chosen.at(10029)==0 && !c.book.plan.missing.empty());
-        assert(c.book.availability(c.book.entries.at(10029).recipes[1],s.get()).starts_with(L"数量齐"));
+        assert(c.book.availability(c.book.entries.at(10029).recipes[1],s.get()).starts_with(L"亲代已齐"));
         render(L"build/recipes.png");
         c.act(Controls::chooseRecipe,0);c.act(Controls::detail);
         assert(c.tab==Controls::routes && c.book.chosen.empty());
         s->inventory[10271].owned=1;c.populate();assert(!c.book.plan.missing.empty());
         assert(c.book.availability(c.book.entries.at(10029).recipes[1],s.get())==L"还缺 1 只");
-        assert(!c.book.nextAction.starts_with(L"数量齐"));
+        assert(!c.book.nextAction.starts_with(L"亲代已齐"));
         s->inventory[10029]={Record::recruited,1};c.populate();assert(c.book.plan.steps.empty());
         c.act(Controls::remove,10029);
         for(Species id:{10053u,10088u,10333u,10331u})s->inventory[id]={Record::recruited,1};
@@ -285,8 +415,52 @@ int main(){
         std::cout<<"580 simulated inventory translations OK\n";
         {
             assert(c.art.skillCtx.talents.contains(L"觉醒术士") && c.art.skillCtx.talents.at(L"觉醒术士").inputs.size()==2);
-            assert(c.art.skillCtx.talents.contains(L"攻击力提升４") && c.art.skillCtx.talents.at(L"攻击力提升４").kind==1);
-            assert(c.art.skillCtx.talents.contains(L"神圣暴雪ＳＰ") && c.art.skillCtx.talents.at(L"神圣暴雪ＳＰ").kind==3);
+            const auto& ctx=c.art.skillCtx;
+            const auto& talents=ctx.talents;
+            assert(talents.at(L"攻击力提升４").kind==SkillNode::evolve);
+            assert(c.art.innateSkill.at(10002)==L"和心");
+            size_t random=0,rewards=0,pairs=0,recipes=0;
+            for(const auto& [key,node]:talents){
+                assert(!node.owners.empty() || !node.inputs.empty() || node.kind==SkillNode::reward);
+                for(auto oid:node.owners)assert(c.book.entries.contains(oid));
+                for(const auto& sub:node.inputs)assert(talents.contains(sub));
+                if(node.kind==SkillNode::reward){++rewards;assert(!node.requirement.empty());}
+                if(node.kind==SkillNode::random)random+=node.owners.size();
+                if(!node.inputs.empty())++recipes;
+                if(node.optionalPair())++pairs;
+            }
+            assert(random==417 && rewards==7 && pairs==5 && recipes==54);
+            Snapshot stock{};
+            field::Pins goals;goals.toggleSkill(L"伟大咒文ＳＰ");
+            auto own=[&](const wchar_t* key){
+                stock.inventory[talents.at(key).owners.front()]={Record::recruited,1};
+            };
+            own(L"光之心");own(L"冰结之心");own(L"异常解除");own(L"ＨＰ恢复");
+            c.book.refresh(stock,goals,&ctx);
+            auto picks=[&](const wchar_t* key){return c.book.skillChoices.at(key);};
+            using Names=std::vector<std::wstring>;
+            assert(picks(L"神圣暴雪ＳＰ")==Names({L"冰结之精髓",L"光之精髓"}));
+            assert(picks(L"超恢复ＳＰ").front()==L"全体恢复");
+            for(auto oid:talents.at(L"水之心").owners)assert(!c.book.skillSources.contains(oid));
+            stock.inventory.clear();own(L"水之心");own(L"风之心");own(L"异常解除");
+            c.book.refresh(stock,goals,&ctx);
+            assert(picks(L"神圣暴雪ＳＰ")==Names({L"水之精髓",L"风之精髓"}));
+            assert(picks(L"超恢复ＳＰ")==Names({L"全体恢复",L"异常解除"}));
+            stock.inventory.clear();own(L"黄剑");own(L"蓝剑");own(L"绿剑");
+            stock.inventory[talents.at(L"黄剑").owners.front()]={Record::recruited,2};
+            own(L"暗之心");own(L"爆炸之心");own(L"气息");own(L"暴雪");
+            goals={};goals.toggleSkill(L"剑豪ＳＰ");c.book.refresh(stock,goals,&ctx);
+            assert(picks(L"剑豪ＳＰ")==Names({L"爆冰剑技",L"风雷剑技"}));
+            assert(picks(L"黑暗爆炎ＳＰ")==Names({L"暗之精髓",L"爆炸之精髓"}));
+            assert(picks(L"大吐息ＳＰ")==Names({L"冰狱",L"吐息至尊"}));
+            assert(std::any_of(c.book.tips.begin(),c.book.tips.end(),[](const auto& t){return t.second.find(L"黄剑 ×2")!=std::wstring::npos;}));
+            goals={};goals.toggleSkill(L"水之防护");goals.toggleSkill(L"奇迹防护ＳＰ");
+            own(L"水之防护");c.book.refresh(stock,goals,&ctx);
+            assert(c.book.skillSources.at(10003).find(L"随机")!=std::wstring::npos);
+            assert(!c.book.synergyNotes.contains(10003));
+            assert(std::any_of(c.book.lines.begin(),c.book.lines.end(),[](const auto& l){return l.find(L"奇迹防护ＳＰ")!=std::wstring::npos;}));
+            assert(std::any_of(c.book.tips.begin(),c.book.tips.end(),[](const auto& t){return t.second.find(L"100 枚小徽章")!=std::wstring::npos;}));
+            std::cout<<"318 skill sources, random/reward labels, constrained pairs and inventory replanning OK\n";
             c.pins={};c.pins.counts[10004]=1;c.pins.labels[10004]=c.book.entries.at(10004).label;
             assert(c.pins.toggleMonsterSkill(10004,L"攻击力提升４"));
             assert(c.pins.toggleMonsterSkill(10004,L"觉醒术士"));
@@ -300,7 +474,10 @@ int main(){
             for(auto& l:c.book.lines)if(l.find(L"技能目标")!=std::wstring::npos){foundSkillLine=true;break;}
             assert(foundSkillLine);
             c.goalsMode=0;c.act(Controls::goals);render(L"build/goals_build.png");
-            c.routeSkillIdx=0;c.treeView=true;c.act(Controls::routes);render(L"build/skill_tree.png");
+            c.act(Controls::startBindSkill,10004);c.act(Controls::finishBindSkill);
+            assert(c.tab==Controls::goals && !c.selected && c.previewId==10004);
+            c.act(Controls::routes);c.treeView=false;c.act(Controls::selectRouteSkill,0);
+            assert(c.treeView && c.routeSkillIdx==0);render(L"build/skill_tree.png");
             size_t allRows=c.routeRowMap.size();
             c.act(Controls::toggleRouteFocus);assert(c.routeFocusOnly && c.routeRowMap.size()<allRows && !c.routeRowMap.empty());
             c.act(Controls::toggleRouteFocus);assert(!c.routeFocusOnly && c.routeRowMap.size()==allRows);

@@ -1,5 +1,18 @@
 # 本地资料来源
 
+## v0.19.0 技能数据
+
+本版对照 [GameWith 简体中文技能表](https://gamewith.ai/dragon-quest-monsters-the-withered-world/zh-hans/talents) 核对 318 个技能名、580 个资料编号和前置关系。招式摘要沿用 v0.18.0，进化说明按本次核对的条件重写。旧版提交未注明最初整理过程，以下列出本次逐项核对的依据。
+
+- `skills.tsv` 按资料编号列出物种固有技能。按技能表的持有者编号剔除随机持有者，再反查每个物种，修正 131 条记录。例如[和心](https://gamewith.ai/dragon-quest-monsters-the-withered-world/zh-hans/talents/peacemaker)对应饭团史莱姆，ＨＰ提升１只可能随机出现。
+- `talents.tsv` 依次为技能名、招式与加成摘要、进化说明。短横表示该项没有摘要或说明。显示文字不参与配方运算。
+- `skill_points.tsv` 记录 318 项技能的 2,890 个习得条件。每行以技能名开头，之后每列为累计 SP 和对应效果。点数与名称按[技能表](https://gamewith.ai/dragon-quest-monsters-the-withered-world/zh-hans/talents)的编号配对，逐项核对旧表中的招式顺序与能力加成总数。例如[史莱姆源力](https://gamewith.ai/dragon-quest-monsters-the-withered-world/zh-hans/talents/slimer)在 3 SP 学会美拉，10 SP 学会霍伊米。
+- `ability_effects.tsv` 根据 [GameWith 特技一览](https://gamewith.ai/dragon-quest-monsters-the-withered-world/zh-hans/abilities) 和[特性一览](https://gamewith.ai/dragon-quest-monsters-the-withered-world/zh-hans/traits)整理技能点可习得的 227 个主动招式与 26 个被动特性。列为名称、类别、目标、基础 MP 消耗、效果摘要和筛选标签。标签按每一招的实际用途整理，以空格分隔，可同时有多个效果。作用范围取自目标列。随机治疗、复活和攻击吸血均不计入全体回血。主动招式按名称与 SP 表匹配，独立于同名怪物特性。能力值加成从当前技能的 SP 表逐项累加。数值是攻略参考值，未模拟装备或战斗中的修正。
+- `skill_sources.tsv` 每行先写技能名和规则类型，后续字段为参数。25 条 `random` 记录列出 417 个可能随机持有的物种关联，7 条 `reward` 记录列出奖励提示。其余 54 条为配种规则。`points` 后为所需 SP 与前置名，`allMax` 需要所有列出的技能，`anyMax` 任选两种，`requiredAny` 固定第一种并从其余技能中选一种。后三种要求各项 SP 分别达到上限。
+- 对照 [超恢复ＳＰ](https://gamewith.jp/monsters4/591712)、[剑豪ＳＰ](https://gamewith.jp/monsters4/576404)、[大吐息ＳＰ](https://gamewith.jp/monsters4/576360)、[神圣暴雪ＳＰ](https://gamewith.jp/monsters4/576415)和[黑暗爆炎ＳＰ](https://gamewith.jp/monsters4/576414)核对可选前置。徽章兑换数量见 [SP 技能奖励表](https://gamewith.jp/monsters4/575824)，共斗蛋条件见[新手术士](https://gamewith.ai/dragon-quest-monsters-the-withered-world/zh-hans/talents/minor-mage)等技能详情。
+
+以上为攻略资料核对，未逐个实机验证。物种数量无法确定个体的技能、继承状态或 SP。
+
 物种和配方两份 TSV 从 [xiaofei-dev/dqm4-pc-mods](https://github.com/xiaofei-dev/dqm4-pc-mods/tree/4d5889417ecb467ba434e0d2f122869386d6371e/mods/SynthesisAssist/Scripts) 的 local_names.lua 与 species_recipes.lua 整理。只取物种身份、中文名、系别、阶级与配方事实，按编号和日文名交叉核对。原配方资料指向 [GameWith 配种计算器](https://gamewith.ai/dragon-quest-monsters-the-withered-world/zh-hans/synthesis/calculator)。本地资料可能与游戏更新后的名称或条件有差异。
 
 保留上游 [PolyForm Noncommercial 1.0.0](LICENSE.txt) 许可。这些社区资料保留原许可，完整包用于个人非商业用途。未取得商业 QA 授权。助手的路线实现与这些数据文件分离。

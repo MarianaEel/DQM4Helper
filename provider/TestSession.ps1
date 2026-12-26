@@ -153,7 +153,7 @@ if((Test-Path -LiteralPath $file) -and !(Test-DqmOwner)){
         if($Mode -eq 'Install'){
             Write-Host '检测到本项目上版常驻模块，将在安装时自动替换为新版。' -ForegroundColor Cyan
         }else{
-            Write-Host '检测到本项目上版模块。请保存后正常退出游戏，并在「插件管理」点击修复常驻或卸载模块。' -ForegroundColor Yellow
+            Write-Host '检测到本项目上版模块。请保存后正常退出游戏，并在「设置」中选择「更新插件」或「卸载插件」。' -ForegroundColor Yellow
             if($Mode -eq 'Check'){Publish-DqmStage 'legacy';return}
             throw '旧模块尚未清理，未覆盖。'
         }
@@ -182,7 +182,7 @@ if($Mode -eq 'Connect'){
     if(!$running.WaitForExit(500)){throw '助手已退出，点击「连接游戏」可重新打开。'}
     Publish-DqmStage 'finished';return
 }
-if((Test-DqmResident) -and !(Test-Path -LiteralPath $file)){throw '常驻模块缺失，请点击「修复常驻」。'}
+if((Test-DqmResident) -and !(Test-Path -LiteralPath $file)){throw '插件文件缺失，请在首页点「修复游戏插件」。'}
 if(Get-DqmGame){throw '请先完全退出游戏。'}
 if(Get-Process -Name 'DQM4-Overlay','DQM4-Feed' -ErrorAction SilentlyContinue){throw '请先关闭其他回放与助手窗口。'}
 if(!$Launcher){
