@@ -18,7 +18,25 @@ struct Exploration {
     uint64_t save=0;
     int slot=0,time=0,limit=2,page=0;
     bool breeding=false,logCleared=false,manual=false,error=false;
-    static constexpr const wchar_t* times[]={L"时段未知",L"白天",L"夜晚"};
+    static constexpr const wchar_t* times[]={L"时段不限",L"白天",L"夜晚"};
+    static constexpr const wchar_t* regions[]={L"枯木地区",L"原木地区",L"树冰地区",L"大树地区",L"大木地区",L"魔界"};
+    static constexpr const wchar_t* regionShort[]={L"枯木",L"原木",L"树冰",L"大树",L"大木",L"魔界"};
+    bool regionSelected(int idx)const{
+        if(idx<0 || idx>=6)return false;
+        const auto& set=manual?open:guesses;
+        int total=0,selected=0;
+        for(const auto& z:zones)if(z.starts_with(regions[idx])){++total;if(set.contains(z))++selected;}
+        return total>0 && selected==total;
+    }
+    void toggleRegion(int idx){
+        if(idx<0 || idx>=6)return;
+        if(!manual){open=guesses;manual=true;}
+        bool allOn=regionSelected(idx);
+        for(const auto& z:zones)if(z.starts_with(regions[idx])){
+            if(allOn)open.erase(z);
+            else open.insert(z);
+        }
+    }
     void catalog(const Book& book){
         if(!table.empty())return;
         for(auto& [id,e]:book.entries)for(auto& raw:e.locations){

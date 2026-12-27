@@ -72,8 +72,8 @@ struct PartyPlanner {
     }
     static int size(const RanchBuild& b){return b.depth() || !b.stock.front().uid?1:b.stock.front().size;}
     static std::wstring identity(const Book& book,const RanchBuild& b){
-        return book.name(b.target)+(b.depth()?(b.catches()?L" · 抓配":L" · 配")+std::to_wstring(b.depth()):
-            b.catches()?L" · 抓":L" #"+std::to_wstring(b.stock.front().uid));
+        return book.name(b.target)+(b.depth()?(b.catches()?L" · 抓+配":L" · 配")+std::to_wstring(b.depth()):
+            b.catches()?L" · 去抓":L" #"+std::to_wstring(b.stock.front().uid));
     }
     // A new child is not proof of lineage. Mark possible matches for manual confirmation.
     std::wstring nextAction(const Book& book,int i)const{
