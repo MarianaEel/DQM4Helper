@@ -43,8 +43,8 @@ $game=Join-Path $steam 'common\DRAGON QUEST MONSTERS ４\DragonQuestMonsters4\Bi
 $exe=Join-Path $game 'DragonQuestMonsters4-Win64-Shipping.exe'
 $file=Join-Path $game 'winhttp.dll'
 $module=Join-Path $root 'build\field\winhttp.dll'
-$digest='A59EB6B53D39D411ECEF6CD208D649052511D2B701F79A5F0F5450B60DC84D98'
-$previousDigests=@('D39285A4622FEE528AB4AA88107ECF0306A4AF0B4AF7EF98D85053ED64C92695','E2978CBBAE8D9A5EFBE769693B9F04ADD99346E1F4BA5BA63CE2EB4F39BE7FC1','7F9398605CFA3D690AF587BD381BE01C97DA0073847F596B9E7309BEBB38BA9C','E2EB4681CABE6B6A58B17D4B6874F3F815C9BA643C49984B41FAEA88C991E831','6E59D1CFB34E4375C9B2BFBA39286BBB8517204D1502753513DE974AC439B3B1','A62EAB78A47E9F60682F6DA955FF7C1FF90161B3EDDEBC6E4AE372153C40EEF0','7DDA9ECC15E647F33ADEB699A56DC9A272C14076255D877ED12980BC88829F67','DA0426FCBDCF4CCBD874110C40726B34B371857A76C7896E1A4C14B03E4E5A83','8793BCFA455B8F55429DA347E2003C74CEB8DB74BD6540F7932181EB4CA77A73','AA5418369A8279A1AB5A3A520511F478CA1913602E9DE75A5CD6A9C29439F7BB','F8C3209A8DCAC09BE1B057FB8B29F29E45EDD9EEA2797FBDD69E12F5A3C4F8D0','654CC259658EE36CCD124A64962A0D4F3281671483D75AE769DB41537715111E')
+$digest='12552CE1B72ECC34B94346DC69C5D10C31DD2D0FF18D4121BCBF0DCBB074900D'
+$previousDigests=@('C70F5118DA04071967578D5AE7EBC863EBE14AC635899E61DB17FC343A8B0949','13D2E728E5B2EFB2523BDE0F56787F596FAF7C98012B8E1C72CEC5797236CCA2','BFEE93C9CAA074DDE8DC63801FF492E9E8239F63819877398FA6A59CC2C02483','A59EB6B53D39D411ECEF6CD208D649052511D2B701F79A5F0F5450B60DC84D98','0295D19A5824A922F191541C31D0DD1440100504E5E70882D94C925A29444232','D39285A4622FEE528AB4AA88107ECF0306A4AF0B4AF7EF98D85053ED64C92695','E2978CBBAE8D9A5EFBE769693B9F04ADD99346E1F4BA5BA63CE2EB4F39BE7FC1','7F9398605CFA3D690AF587BD381BE01C97DA0073847F596B9E7309BEBB38BA9C','E2EB4681CABE6B6A58B17D4B6874F3F815C9BA643C49984B41FAEA88C991E831','6E59D1CFB34E4375C9B2BFBA39286BBB8517204D1502753513DE974AC439B3B1','A62EAB78A47E9F60682F6DA955FF7C1FF90161B3EDDEBC6E4AE372153C40EEF0','7DDA9ECC15E647F33ADEB699A56DC9A272C14076255D877ED12980BC88829F67','DA0426FCBDCF4CCBD874110C40726B34B371857A76C7896E1A4C14B03E4E5A83','8793BCFA455B8F55429DA347E2003C74CEB8DB74BD6540F7932181EB4CA77A73','AA5418369A8279A1AB5A3A520511F478CA1913602E9DE75A5CD6A9C29439F7BB','F8C3209A8DCAC09BE1B057FB8B29F29E45EDD9EEA2797FBDD69E12F5A3C4F8D0','654CC259658EE36CCD124A64962A0D4F3281671483D75AE769DB41537715111E')
 $owner=Join-Path $root 'build\session-owner.txt'
 function Get-DqmGame {
     Get-Process -Name 'DragonQuestMonsters4*' -ErrorAction SilentlyContinue
@@ -55,7 +55,14 @@ function Test-DqmOwner {
     $record=(Get-Content -LiteralPath $owner -Raw).Trim()
     if($record.EndsWith('|resident')){$record=$record.Substring(0,$record.Length-9)}
     $expected=$digest
-    if($Previous -or $Mode -eq 'Remove'){foreach($old in $previousDigests){if($record -eq "$file|$old"){$expected=$old}}}
+    if($Previous -or $Mode -eq 'Remove'){
+        foreach($old in $previousDigests){if($record -eq "$file|$old"){$expected=$old}}
+        $prefix="$file|"
+        if($expected -eq $digest -and $record.StartsWith($prefix)){
+            $recorded=$record.Substring($prefix.Length)
+            if($recorded -match '^[A-F0-9]{64}$'){$expected=$recorded}
+        }
+    }
     if($record -ne "$file|$expected"){return $false}
     if(!(Test-Path -LiteralPath $file -PathType Leaf)){return $false}
     if((Get-Item -LiteralPath $file).Attributes -band [IO.FileAttributes]::ReparsePoint){return $false}
@@ -116,10 +123,20 @@ if($Mode -eq 'Test'){
     Install-DqmResident
     if(!(Test-DqmOwner)){throw '修复失败。'}
     Remove-DqmTest
+    Set-Content -LiteralPath $file -Value 'previous-ci-build'
+    $oldHash=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+    Set-Content -LiteralPath $owner -Value "$file|$oldHash|resident" -Encoding UTF8
+    if((Test-DqmOwner) -or !(Test-DqmOwner -Previous)){throw '上版模块识别失败。'}
+    Install-DqmResident
+    if(!(Test-DqmOwner) -or !(Test-DqmResident)){throw '上版常驻升级失败。'}
+    Remove-DqmTest
     Set-Content -LiteralPath $file -Value 'existing'
     $blocked=$false
     try{Add-DqmTest}catch{$blocked=$true}
     if(!$blocked -or (Get-Content -LiteralPath $file) -ne 'existing'){throw '冲突检测失败。'}
+    Set-Content -LiteralPath $owner -Value "$file|$('0'*64)|resident" -Encoding UTF8
+    if((Test-DqmOwner) -or (Test-DqmOwner -Previous)){throw '第三方同名文件误判。'}
+    Remove-Item -LiteralPath $owner
     Remove-Item -LiteralPath $file
     if($Launcher){
         $cancel=Join-Path $folder 'cancel'

@@ -52,14 +52,12 @@ class Sprites {
 public:
     HWND button() const{return menu.window;}
     void clear(){for(auto& c:cards)c->hide();menu.hide();}
-    bool draw(HWND owner,const std::vector<Label>& labels,const Panel& panel,float scale,const Options& opts){
+    bool draw(HWND owner,const std::vector<Label>& labels,const Panel& panel,float scale){
         POINT origin{};ClientToScreen(owner,&origin);
         auto position=[&](int x,int y)->POINT{
             return {origin.x+LONG(std::round(x*scale)),origin.y+LONG(std::round(y*scale))};
         };
-        constexpr int fades[]={166,217,255};
-        int opacity=fades[opts.opacity];
-        auto style=std::to_wstring(scale)+L"/"+std::to_wstring(opacity)+L":";
+        auto style=std::to_wstring(scale)+L":";
         size_t n=std::min(labels.size(),size_t(36));
         while(cards.size()<n)cards.emplace_back(std::make_unique<Sprite>());
         for(size_t i=n;i<cards.size();++i)cards[i]->hide();
@@ -69,29 +67,29 @@ public:
             // Limit the pointer to the edge of its own label rather than allocating
             // a full-screen bitmap for every frame.
             bool above=l.ay>b.y;
-            int anchor=std::clamp(l.ax-b.x,12,b.w-12);
-            int pointer=std::clamp((anchor/12)*12,12,b.w-12);
+            auto logical=tagBox(c);
+            int anchor=std::clamp(int((l.ax-b.x)/c.zoom),12,logical.w-12);
+            int pointer=std::clamp((anchor/12)*12,12,logical.w-12);
             auto stamp=style+std::to_wstring(c.actor.species)+L"/"+std::to_wstring(c.target)+L"/"+
                 std::to_wstring(c.owned.value_or(-1))+L"/"+std::to_wstring(c.actor.level.value_or(0))+
                 L"/"+std::to_wstring(pointer)+L"/"+std::to_wstring(above+2*c.uncollected+4*c.unknown+8*c.detailed+16*c.candidate+32*c.medal+64*c.container+128*c.plant)+wide(c.rank)+wide(c.actor.label);
+            stamp+=L"/"+std::to_wstring(c.format)+L"/"+std::to_wstring(c.alpha)+L"/"+std::to_wstring(c.zoom)+
+                L"/"+c.icon+L"/"+c.caption+L"/"+c.skillTag+L"/"+std::to_wstring(c.order);
             int dy=above?2:24;
-            cards[i]->place(batch,position(b.x-2,b.y-dy),{0,0,b.w+4,b.h+26},scale,opacity,stamp,
+            cards[i]->place(batch,position(b.x-2,b.y-int(dy*c.zoom)),{0,0,logical.w+4,logical.h+26},scale*c.zoom,c.alpha,stamp,
                 [&](Graphics& g){
-                    Label local{c,{2,dy,b.w,b.h},pointer+2,above?b.h+21:5};
+                    Label local{c,{2,dy,logical.w,logical.h},pointer+2,above?logical.h+21:5};
                     paintCards(g,{local});
                 });
         }
         auto b=panel.box;
-        auto stamp=style+std::to_wstring(panel.total)+panel.clue;
+        auto stamp=style+std::to_wstring(panel.total)+panel.clue+L"/"+panel.summary+L"/"+
+            std::to_wstring(panel.zoom)+L"/"+std::to_wstring(panel.alpha);
         for(auto& r:panel.rows)stamp+=L"|"+r.name+L":"+r.quantity+(r.ready?L"+":L"-");
-        bool ok=menu.place(batch,position(b.x-2,b.y-2),{0,0,b.w+4,b.h+4},scale,255,stamp,[&](Graphics& g){
-            if(!panel.rows.empty()){
-                Panel p=panel;p.box.x=2;p.box.y=2;paintPanel(g,p);
-            }else{
-                pill(g,{2,2,b.w,b.h},0xf5101622,edgeBlue);
-                crestIcon(g,18,20,10);
-                text(g,L"原野手记  ·  F10 菜单",32,10,140,14,white,true);
-            }
+        bool ok=true;
+        if(!b.w)menu.hide();
+        else ok=menu.place(batch,position(b.x-2,b.y-2),{0,0,b.w+4,b.h+4},scale*panel.zoom,panel.alpha,stamp,[&](Graphics& g){
+            Panel p=panel;p.box.x=2;p.box.y=2;paintPanel(g,p);
         });
         if(batch && !EndDeferWindowPos(batch)){clear();return false;}
         return ok;

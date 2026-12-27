@@ -132,6 +132,14 @@ int controlTest(){
     if(ui.tab!=ui.goals || ui.pins.counts[1]!=2)return 13;
     click(414,106);click(384,169);click(378,392);
     if(ui.tab!=ui.settings || ui.opts.mode!=2 || ui.opts.list)return 14;
+    if(!press(ui.editTags) || !ui.editLabels)return 93;
+    click(331,339); // 生命树之根
+    if(ui.currentTag!=hud::Tag::root || !press(ui.tagFormat))return 94;
+    if(ui.opts.styles[int(hud::Tag::root)].format!=0 || ui.opts.styles[int(hud::Tag::flower)].format!=-1)return 95;
+    if(!press(ui.restoreTag))return 96;
+    SendMessageW(ui.hwnd,WM_KEYDOWN,VK_ESCAPE,0);
+    if(ui.editLabels || !ui.opened() || !press(ui.nearby) || !press(ui.quickMode) || !ui.quickOpen)return 97;
+    if(!press(ui.mode) || ui.quickOpen || ui.opts.mode!=0)return 98;
     click(105,108);
     if(ui.tab!=ui.dex || !IsWindowVisible(ui.search))return 16;
     SetWindowTextW(ui.search,L"史莱姆");
@@ -226,7 +234,12 @@ int controlTest(){
     if(ui.pins.monsterSkills.at(10029)==savedBuild || !press(ui.undoWish) || ui.pins.monsterSkills.at(10029)!=savedBuild)return 66;
     if(!press(ui.finishBindSkill) || !press(ui.remove) || !press(ui.undoWish) || ui.pins.monsterSkills.at(10029)!=savedBuild)return 67;
     ui.act(ui.routes);
+    if(!press(ui.showTraining) || !ui.trainingOpen || ui.book.training.empty())return 101;
+    SendMessageW(ui.hwnd,WM_KEYDOWN,VK_ESCAPE,0);
+    if(ui.trainingOpen || !ui.opened() || !press(ui.showTraining) || !press(ui.openTrainingRow))return 102;
+    if(ui.trainingOpen || !ui.routeFocusOnly || ui.routeRowMap.empty() || !press(ui.toggleRouteFocus))return 103;
     if(!press(ui.prefer) || !ui.preferenceOpen)return 68;
+    if(ui.estimates[ui.book.preference].missing!=ui.book.plan.unmet)return 104;
     SendMessageW(ui.hwnd,WM_KEYDOWN,VK_ESCAPE,0);
     if(ui.preferenceOpen || !ui.opened() || !press(ui.prefer) || !press(ui.setPreference+2) || ui.book.preference!=2)return 69;
     click(350,106);click(389,203);
@@ -269,6 +282,7 @@ int controlTest(){
             return code;
         };
         if(ui.skillIds.size()!=34)return failed(70);
+        if(!press(ui.sortMenu) || !press(ui.setSort+ui.acquisition) || ui.skillIds.size()!=34 || ui.skillCosts.size()!=318)return failed(105);
         if(!press(ui.sortMenu) || !ui.sortOpen)return failed(74);
         if(!press(ui.setSort+ui.leastSP))return failed(75);
         if(ui.skillSort!=ui.leastSP || ui.sortOpen || ui.skillIds.size()!=34)return failed(76);
@@ -379,6 +393,8 @@ int run(bool test,DWORD pid){
     double totalCost=0;
     int result=0;
     uint64_t saveAt=0;
+    hud::Completion completion;
+    hud::TagStability stability;
     std::future<bool> pending;
     for(;;){
         if(session.h && WaitForSingleObject(session.h,0)!=WAIT_TIMEOUT)break;
@@ -464,7 +480,9 @@ int run(bool test,DWORD pid){
         else if(h){
             RECT rc{};GetClientRect(h,&rc);
             const auto& opt=ui.opts;
-            const float scale=std::clamp(float(rc.bottom)/1080.f,0.85f,1.75f)*(.8f+.2f*opt.size);
+            const float scale=std::clamp(float(rc.bottom)/1080.f,0.85f,1.75f);
+            const bool peek=!test && opt.keys[opt.key] && (GetAsyncKeyState(opt.keys[opt.key])&0x8000);
+            const bool expand=peek || opt.mode==hud::Options::all;
             int w=int(rc.right/scale),height=int(rc.bottom/scale);
             ui.book.refresh(*s,ui.pins,&ui.art.skillCtx);
             auto rows=field::Field(r).cards(ui.book.needs);
@@ -487,16 +505,21 @@ int run(bool test,DWORD pid){
                 if(test && rows.size()>before)foundMedal=true;
                 if(test && foundMedal && containers.count && containers.items[0].state==treasure::State::collected && rows.size()==before)removedMedal=true;
             }
-            if(opt.mode==1)std::erase_if(rows,[](const auto& c){return !c.highlighted() && !c.unknown && !c.target;});
-            for(auto& c:rows)c.detailed=opt.mode==2;
+            hud::filterField(rows,opt,ui.book.priority,peek,ui.medalFocus);
+            if(!test && !expand)stability.filter(rows,s->session,now);
             hud::Panel panel;
-            if((opt.list || ui.medalFocus) && w>=620 && height>220){
-                const int limit=std::clamp((height-150)/29,1,6);
+            auto panelStyle=opt.style(hud::Tag::checklist,peek);
+            if(ui.medalFocus && opt.mode!=hud::Options::quiet && opt.list)panelStyle.format=2;
+            panel.zoom=panelStyle.scale();panel.alpha=panelStyle.alpha();
+            if(ranchReady)completion.update(ui.book.autoSaveHash,now,*s,ui.pins.counts,ui.pins.labels);
+            if(panelStyle.format && w>=int(310*panel.zoom) && height>220){
+                const int limit=std::clamp((int((height-42)/panel.zoom)-82)/29,1,6);
                 for(auto& [id,n]:ui.pins.counts){
                     auto stock=s->lookup(id);
                     auto name=ui.pins.labels.contains(id)?hud::wide(ui.pins.labels.at(id)):L"#"+std::to_wstring(id);
                     auto qty=stock.owned?std::to_wstring(*stock.owned)+L" / "+std::to_wstring(n):L"未知 / "+std::to_wstring(n);
-                    panel.rows.push_back({name,qty,stock.owned.value_or(-1)>=n});
+                    if(!stock.owned || *stock.owned<n || expand)
+                        panel.rows.push_back({name,qty,stock.owned.value_or(-1)>=n});
                 }
                 for(auto [id,n]:ui.book.plan.missing)if(!ui.pins.counts.contains(id)){
                     auto qty=s->lookup(id).owned?L"缺 "+std::to_wstring(n):L"待核";
@@ -504,12 +527,8 @@ int run(bool test,DWORD pid){
                 }
                 for(auto& [family,n]:ui.book.plan.families)
                     panel.rows.insert(panel.rows.begin(),{hud::Book::family(family),L"候选 × "+std::to_wstring(n),false});
-                int skillShown=0;
-                for(auto& [sid,sname]:ui.book.skillSources){
-                    if(ui.pins.counts.contains(sid) || ui.book.plan.missing.contains(sid))continue;
-                    if(++skillShown>3)break;
-                    panel.rows.push_back({L"技能 · "+ui.book.name(sid),sname,false});
-                }
+                for(const auto& [skill,n]:ui.book.fieldSkillNeeds)
+                    panel.rows.push_back({L"技能 · "+skill,L"缺 "+std::to_wstring(n)+L" 份",false});
                 std::stable_sort(panel.rows.begin(),panel.rows.end(),[](auto& a,auto& b){return a.ready<b.ready;});
                 if(ui.medalFocus){
                     panel.rows.clear();
@@ -523,11 +542,23 @@ int run(bool test,DWORD pid){
                 else panel.clue=ui.book.fieldHint;
                 panel.total=panel.rows.size();
                 if(int(panel.total)>limit)panel.rows.resize(limit);
+                if(!expand && !ui.medalFocus && now<completion.until && ui.book.autoSaveHash==completion.save)
+                    panel.summary=completion.message;
+                if(panel.summary.empty() && panelStyle.format==1 && !panel.rows.empty()){
+                    const auto& first=panel.rows.front();
+                    panel.summary=(panel.total>1?std::to_wstring(panel.total)+L" 项 · ":L"")+first.name+L"   "+first.quantity;
+                }
             }
-            const int pw=panel.rows.empty()?172:274;
-            panel.box={opt.side?w-pw-20:20,32,pw,panel.rows.empty()?36:82+int(panel.rows.size())*29};
-            auto cards=hud::arrange(std::move(rows),w,height,panel.box);
-            painted=layer.draw(h,cards,panel,scale,opt);
+            std::optional<hud::Box> reserved;
+            if(!panel.rows.empty() || !panel.summary.empty()){
+                int pw=panel.summary.empty()?274:std::clamp(44+int(panel.summary.size())*15,140,274);
+                int ph=panel.summary.empty()?82+int(panel.rows.size())*29:34;
+                int sw=int(std::ceil(pw*panel.zoom));
+                panel.box={opt.side?w-sw-16:16,24,pw,ph};
+                reserved=hud::Box{panel.box.x,panel.box.y,sw,int(std::ceil(ph*panel.zoom))};
+            }
+            auto cards=hud::arrange(std::move(rows),w,height,reserved,expand?36:opt.limits[opt.cap],!expand && opt.merge,!expand);
+            painted=layer.draw(h,cards,panel,scale);
             if(painted && !cards.empty()){
                 visible=true;
                 if(test && s->lookup(1).owned==2)updated=true;

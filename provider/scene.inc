@@ -1,4 +1,5 @@
 #include <unordered_map>
+#include <tuple>
 #include "placements.hpp"
 #include "field_query.hpp"
 
@@ -20,7 +21,29 @@ struct Actor : Ref {
     Kind kind{};
 };
 enum class Type {ignore,table,pot,chest,root,flower};
+// Streaming can leave a pre-watering copy beside the finished one. A positive
+// after-only observation wins at this location until this field session ends.
+// Invisible, unloaded and transitional meshes never mark anything completed.
+struct PlantMarkers {
+    using Spot=std::tuple<Kind,long long,long long,long long>;
+    std::set<Spot> finished;
+    std::map<Spot,Sample> current;
+    void beginFrame(bool changedWorld){
+        current.clear();
+        if(changedWorld)finished.clear();
+    }
+    void observe(const Sample& sample,bool before,bool after){
+        Spot spot{sample.kind,std::llround(sample.x),std::llround(sample.y),std::llround(sample.z)};
+        if(after && !before)finished.insert(spot);
+        auto it=current.try_emplace(spot,sample).first;
+        if(!before || after || finished.contains(spot))it->second.eligible=false;
+    }
+    void append(std::vector<Sample>& samples) const {
+        for(const auto& [spot,item]:current)if(item.eligible)samples.push_back(item);
+    }
+};
 struct Scan {
+    PlantMarkers plants;
     uint32_t pot=0,chest=0,root=0,flower=0,table=0,fixed=0,random=0,world=0,level=0;
     Layout layout;
     int access=0,state=0,owner=0;
@@ -98,7 +121,7 @@ struct Scan {
                 break;
             }
         }
-        if(!mesh01){
+        if(!mesh01 || !visibleCol.valid()){
             for(auto& a:actors){
                 if(a.kind!=Kind::root && a.kind!=Kind::flower)continue;
                 auto obj=a.live();
@@ -147,6 +170,7 @@ struct Scan {
         if(!scanned || !camera)return {};
         auto w=worldOf(camera);
         if(!w)return {};
+        plants.beginFrame(w!=currentWorld);
         if(w!=currentWorld){currentWorld=w;++scope;}
         info={1,uint32_t(actors.size()),0,0,0,uint32_t(layout.next!=0 && (access!=0 || mesh01!=0))};
         if(!layout.next)return {scope,{}};
@@ -164,12 +188,13 @@ struct Scan {
                 Ptr before=read<Ptr>(obj,mesh01),after=read<Ptr>(obj,mesh02);
                 if(!before || !after)continue;
                 auto compVis=[&](Ptr c){return visibleCol.readFrom(c) && (!hiddenInGameCol.valid() || !hiddenInGameCol.readFrom(c));};
-                if(!compVis(before) || compVis(after))continue;
+                bool first=compVis(before),second=compVis(after);
+                if(!first && !second)continue;
                 double x=0,y=0,z=0;
                 if(!SafeReadCompWorldPos(read<void*>(obj,0x1b8),&x,&y,&z))continue;
                 if(std::abs(x-cam.x)>12000 || std::abs(y-cam.y)>12000 || std::abs(z-cam.z)>1500)continue;
-                ++info.usable;
-                samples.push_back({uint32_t(ref.index)+1,ref.kind,0,true,x,y,z,{}});
+                if(!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))continue;
+                plants.observe({uint32_t(ref.index)+1,ref.kind,0,true,x,y,z,{}},first,second);
                 continue;
             }
             if(!access)continue;
@@ -185,9 +210,10 @@ struct Scan {
             if(!stringAt(obj+access-32,key) || key.size()>189)continue;
             auto sep=key.find(L'!');
             if(!sep || sep==std::wstring::npos || sep+1>=key.size())continue;
-            if(!status)++info.usable;
             samples.push_back({uint32_t(ref.index)+1,ref.kind,status,eligible,x,y,z,std::move(key)});
         }
+        plants.append(samples);
+        info.usable=uint32_t(std::count_if(samples.begin(),samples.end(),[](const auto& s){return s.eligible && s.state==0;}));
         return project(scope,cam,width,height,samples,catalog[0].ready(),catalog[1].ready(),lookup);
     }
 };

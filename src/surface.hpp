@@ -8,10 +8,18 @@ struct Panel {
     size_t total=0;
     int page=0,pages=1;
     std::wstring clue;
+    float zoom=1.f;
+    int alpha=255;
+    std::wstring summary;
 };
 inline void paintPanel(Graphics& g,const Panel& panel) {
     auto b=panel.box;
     pill(g,b,0xf5101622,edgeBlue);
+    if(!panel.summary.empty()){
+        crestIcon(g,b.x+16,b.y+17,9);
+        text(g,panel.summary,b.x+31,b.y+6,b.w-36,14,gold,true);
+        return;
+    }
     crestIcon(g,b.x+19,b.y+21,11);
     rule(g,b.x+13,b.y+40,b.w-26,edgeBlue);
     text(g,L"原野手记   ·   "+std::to_wstring(panel.total),b.x+35,b.y+10,149,16,white,true);

@@ -351,6 +351,8 @@ struct Profiles {
                 if(mode=="points"){
                     node.kind=SkillNode::evolve;
                     std::getline(row,value,'\t');
+                    std::istringstream spRule(value);
+                    if(int n=0;spRule>>n && n>0 && n<=200)node.requiredSp=n;
                     node.requirement=L"合计 "+wide(value)+L" SP";
                 }else{
                     if(mode=="allMax")node.kind=SkillNode::combine;
