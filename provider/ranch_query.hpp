@@ -123,7 +123,7 @@ inline bool captureRaw(Bytes image, Frame& out, bool& fault) {
         readStdStringUtf8(current + 0x6E0, out.save.protagonist, sizeof(out.save.protagonist));
         double secs = *reinterpret_cast<const double*>(current + 0x6D8);
         if(secs >= 0.0 && secs < 1e9) out.save.playSeconds = uint32_t(secs);
-        if(out.save.slotName[0] || out.save.protagonist[0]) {
+        if(out.save.slotName[0] && out.save.protagonist[0]) {
             uint64_t h = fnv1a64(out.save.steamUser);
             h = fnv1a64("|", h);
             h = fnv1a64(out.save.slotName, h);
@@ -243,9 +243,8 @@ inline void publish(const dqm4::v1::Snapshot& stamp) {
         frame->skillCount = readSkillTableRaw(image, frame->skillNames);
         if(frame->skillCount >= 300) skillsLoaded = true;
     }
-    if(captureRaw(image, *frame, fault)) {
-        static Source source;
-        source.send(stamp, *frame);
-    }
+    static Source source;
+    if(captureRaw(image, *frame, fault)) source.send(stamp, *frame);
+    else source.invalidate();
 }
 }

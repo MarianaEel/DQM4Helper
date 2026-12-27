@@ -61,14 +61,18 @@ inline bool terminated(const char* buf, size_t n) {
     return std::memchr(buf, '\0', n) != nullptr;
 }
 
+inline bool identified(const SaveIdentity& save) {
+    return save.valid == 1 && save.saveHash && save.slotName[0] && save.protagonist[0]
+        && terminated(save.slotName, sizeof(save.slotName))
+        && terminated(save.protagonist, sizeof(save.protagonist))
+        && terminated(save.steamUser, sizeof(save.steamUser));
+}
+
 inline bool valid(const Frame& f, const Snapshot& s, uint64_t now) {
     if(!s.inField || !s.session || !s.sequence || f.tag != magic || f.bytes != sizeof(Frame)
        || f.count > maxUnits || f.skillCount > maxSkills || f.origin != uint32_t(s.origin)
        || f.session != s.session || now < f.time || now - f.time >= 5000) return false;
-    if(f.save.valid > 1 || !terminated(f.save.slotName, sizeof(f.save.slotName))
-       || !terminated(f.save.protagonist, sizeof(f.save.protagonist))
-       || !terminated(f.save.steamUser, sizeof(f.save.steamUser))) return false;
-    if(f.save.valid && !f.save.saveHash) return false;
+    if(!identified(f.save)) return false;
     for(uint32_t i = 0; i < f.skillCount; ++i)
         if(!terminated(f.skillNames[i], sizeof(f.skillNames[i]))) return false;
     std::set<uint32_t> uids;
@@ -99,6 +103,12 @@ public:
         dst = MapViewOfFile(file.h, FILE_MAP_WRITE, 0, 0, sizeof(Frame));
     }
     ~Source() { if(dst) UnmapViewOfFile(dst); }
+    void invalidate() {
+        if(!dst) return;
+        wire::Guard hold(lock.h, 0);
+        if(hold.result == WAIT_OBJECT_0 || hold.result == WAIT_ABANDONED)
+            std::memset(dst, 0, sizeof(Frame));
+    }
     bool send(const Snapshot& s, Frame& f) {
         if(!dst) return false;
         f.tag = magic;
@@ -107,7 +117,10 @@ public:
         f.session = s.session;
         f.sequence = s.sequence;
         f.time = GetTickCount64();
-        if(!valid(f, s, f.time)) return false;
+        if(!valid(f, s, f.time)) {
+            invalidate(); // Do not let readers reuse the preceding save for another five seconds.
+            return false;
+        }
         wire::Guard hold(lock.h, 0);
         if(hold.result != WAIT_OBJECT_0 && hold.result != WAIT_ABANDONED) return false;
         std::memcpy(dst, &f, sizeof(Frame));

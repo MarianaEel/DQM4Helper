@@ -765,7 +765,7 @@ struct Controls : JournalPage {
         if(tab==nearby && action>=showField && action<=showReserves && !(offline && action==showField)){
             ranchView=action;page=0;cursor=-1;previewId=0;locked=false;infoPage=0;
         }
-        if(inRanch() && (action==reserveLess || action==reserveMore) && !reserveLoadError &&
+        if(inRanch() && (action==reserveLess || action==reserveMore) && !reserveLoadError && !book.waitingForSave &&
            std::find(ids.begin(),ids.end(),id)!=ids.end()){
             auto it=book.reserves.find(id);
             const int speciesKeep=it==book.reserves.end()?0:it->second;
@@ -1582,7 +1582,7 @@ struct Controls : JournalPage {
                         auto desc=stock.owned?L"持有 "+std::to_wstring(*stock.owned)+L"  ·  可用 "+std::to_wstring(book.usable(id,*frozen)):L"库存未知";
                         text(g,desc,left,y+27,137,13,count?gold:soft);
                         auto adjust=[&](int x,bool enabled,const wchar_t* title,int action){
-                            if(enabled && !reserveLoadError)button({x,y+5,31,33},title,action,false,id);
+                            if(enabled && !reserveLoadError && !book.waitingForSave)button({x,y+5,31,33},title,action,false,id);
                             else text(g,title,x+8,y+11,23,15,0xff677482);
                         };
                         adjust(218,speciesKeep>0,L"−",reserveLess);
@@ -2196,7 +2196,8 @@ struct Controls : JournalPage {
         std::wstring ranchFooter=book.hasProfile()?
             book.activeLabel()+L"  ·  "+(book.liveRanch?L"个体技能已自动同步，保留的数量与个体不作亲代":L"存档已隔离，保留的数量与个体不作亲代"):
             L"按物种保留，各存档共用   ·   连接游戏自动识别或选本地档案";
-        const wchar_t* footer=reserveLoadError?profileErr.c_str():
+        const wchar_t* footer=book.waitingForSave && inRanch()?L"等待识别当前存档，已暂停个体同步和快照保存。":
+            reserveLoadError?profileErr.c_str():
             reserveSaveError?L"档案或保留记录仅本次生效，请检查目录权限。":
             wishSaveError?L"愿望单未完整保存，请检查目录权限。":
             saveError?L"写入失败，请检查助手目录权限。":

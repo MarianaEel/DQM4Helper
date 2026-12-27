@@ -547,7 +547,7 @@ struct Book : RanchProfile {
                     if(lit==sk->talents.end())continue;
                     const auto& node=lit->second;
                     auto conf=confirmSkill(leaf,&s);
-                    if(conf.usableCount>0 && entries.contains(conf.bestSpecies)){
+                    if(conf.usableCount>=copies && entries.contains(conf.bestSpecies)){
                         links[lines.size()]=conf.bestSpecies;
                         auto spNote=conf.bestSp>=0?L"  ·  SP "+std::to_wstring(conf.bestSp):L"";
                         auto qty=copies>1?L" ×"+std::to_wstring(copies):L"";
