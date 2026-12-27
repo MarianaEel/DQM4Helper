@@ -38,8 +38,7 @@ inline std::vector<Label> arrange(std::vector<field::Card> cards, int width, int
         if(a.order!=b.order)return a.order>b.order;
         if(a.format && b.format){
             if(a.meters!=b.meters)return a.meters<b.meters;
-            auto bias=[](const auto& c){return int(std::abs(c.actor.x-.5f)*10);};
-            return bias(a)<bias(b);
+            return false;
         }
         if((a.container && a.medal)!=(b.container && b.medal))return a.container && a.medal;
         return (2*a.selected+a.highlighted()) > (2*b.selected+b.highlighted());

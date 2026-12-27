@@ -36,6 +36,13 @@ int main(){
     auto initial=send();
     check(initial && initial->visible.size()==2 && initial->visible[0].x==.5f &&
         initial->visible[1].x==.75f && initial->visible[1].y==.5f,"同种个体独立投影");
+    {
+        flat::OverlayMonsterInfo farCenter=m,nearSide=m;
+        farCenter.kindId=43;farCenter.worldX=2000;farCenter.worldY=0;
+        nearSide.kindId=44;nearSide.worldX=500;nearSide.worldY=300;
+        auto ordered=adapt(meta,cam,std::vector<flat::OverlayMonsterInfo>{farCenter,nearSide});
+        check(ordered.visible.size()==2 && ordered.visible[0].species==44 && ordered.visible[1].species==43,"按离相机距离由近到远排序");
+    }
     check(initial->visible[0].label=="史莱姆" && initial->visible[0].level==8,"简中名称与等级");
     check(!initial->lookup(42).owned && initial->lookup(42).record==Record::unknown,"无有效标志不信任默认零值");
     check(initial->lookup(99).owned==7 && !initial->lookup(100).owned,"远处材料和缺失条目");

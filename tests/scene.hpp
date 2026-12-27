@@ -187,6 +187,22 @@ inline void testLoot(){
     assert(plan.slots==2 && plan.kind==Kind::crate && decide(plan,{false,0})==Reward::other);
     assert(decide(plan,{false,1})==Reward::medal && decide(plan,{false,3})==Reward::unknown);
     sheet.step(nullptr);assert(sheet.ready().empty());
+    // Fixed chest with num==0 still counts as a confirmed medal; fixed pot with num==0 stays unknown.
+    {
+        Field fixedCase;
+        fixedCase.row.text(32,L"黒宝箱");fixedCase.row.text(48,L"");fixedCase.row.text(64,L"ちいさなメダル");fixedCase.row.put(80,0);
+        Sheet fixedSheet;
+        fixedSheet.bind(fixedCase.table.data,fixedCase.dt.data,layout,false);
+        fixedSheet.step(fixedCase.table.data);
+        auto chestPlan=fixedSheet.ready().at(L"镇!罐1");
+        assert(chestPlan.kind==Kind::chest && decide(chestPlan,{})==Reward::medal);
+        fixedCase.row.text(32,L"壺");
+        Sheet potSheet;
+        potSheet.bind(fixedCase.table.data,fixedCase.dt.data,layout,false);
+        potSheet.step(fixedCase.table.data);
+        auto potPlan=potSheet.ready().at(L"镇!罐1");
+        assert(potPlan.kind==Kind::pot && decide(potPlan,{})==Reward::unknown);
+    }
     std::cout<<"Random placement table, zero weights, mimic slot, layout rejection and unload OK\n";
     std::cout<<"Container roll, duplicates, camera and limits OK\n";
 }

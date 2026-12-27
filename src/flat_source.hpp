@@ -7,6 +7,7 @@
 #include "channel.hpp"
 #include <span>
 #include <set>
+#include <algorithm>
 namespace dqm4::internal {
 inline std::string utf8(const std::wstring& value) {
     if(value.empty() || value.size()>256 || value.find(L'\0')!=std::wstring::npos) return {};
@@ -30,6 +31,8 @@ inline Snapshot adapt(const Input& meta, const flat::OverlayCamera& cam,
                       std::span<const flat::OverlayMonsterInfo> monsters) {
     Snapshot s{meta.session,meta.sequence,meta.inField,meta.extra,{},meta.origin};
     if(!s.inField) return s;
+    struct Projected { Actor actor; float distance; };
+    std::vector<Projected> projected;
     for(const auto& m:monsters) {
         if(m.kindId<0) continue;
         auto id=Species(m.kindId);
@@ -48,8 +51,13 @@ inline Snapshot adapt(const Input& meta, const flat::OverlayCamera& cam,
         auto name=utf8(m.name);
         Actor a{id,name.empty()?"未知":name,x/meta.width,y/meta.height};
         if(m.level>0) a.level=m.level;
-        s.visible.push_back(std::move(a));
+        projected.push_back({std::move(a),distance});
     }
+    std::stable_sort(projected.begin(),projected.end(),[](const auto& a,const auto& b){
+        return a.distance<b.distance;
+    });
+    s.visible.reserve(projected.size());
+    for(auto& p:projected) s.visible.push_back(std::move(p.actor));
     return s;
 }
 }

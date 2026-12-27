@@ -5,6 +5,7 @@
 #include <array>
 #include <tuple>
 #include "bestiary.hpp"
+#include "advisor.hpp"
 namespace hud {
 using namespace dqm4::v1;
 // Only navigation state is reversible. Inventory, wishes and recipe edits stay live.
@@ -21,7 +22,7 @@ struct JournalPage {
           unitReserve=271,unitParty=272,unitSize=273,unitLevelMore=274,unitLevelLess=275,unitPlusMore=276,unitPlusLess=277,
           unitAddInnate=278,unitPickSkill=279,unitFinishSkill=280,unitSkillSpLess=281,unitSkillSpMore=282,unitSkillRemove=283,
           editTags=300,editTag,tagFormat,tagSize,tagOpacity,restoreTag,limitTags,mergeTags,rankTags,peekKey,quickMode,
-          showTraining=320,trainingPrev,trainingNext,openTrainingRow};
+          showTraining=320,trainingPrev,trainingNext,openTrainingRow,showAdvisor};
     static_assert(setSkillSource+5<=setSkillState && setSkillState+3<=setSpotSource);
     int tab=nearby,page=0;
     Species selected=0,previewId=0,infoId=0,bindMonster=0;
@@ -57,6 +58,7 @@ struct Controls : JournalPage {
     std::wstring replacement;
     bool preferenceOpen=false,profileOpen=false,wishSaveError=false;
     bool trainingOpen=false;
+    bool advisorOpen=false;
     int trainingPage=0;
     uint64_t estimateRevision=0;
     std::array<RouteEstimate,4> estimates;
@@ -453,7 +455,7 @@ struct Controls : JournalPage {
     std::map<Species,std::string> names;
     float zoom=1;
     bool opened() const { return hwnd && IsWindowVisible(hwnd) && !IsIconic(hwnd); }
-    bool choosingOption()const{return quickOpen || filterOpen || sortOpen || trainingOpen || preferenceOpen || profileOpen || !replacement.empty();}
+    bool choosingOption()const{return quickOpen || filterOpen || sortOpen || trainingOpen || advisorOpen || preferenceOpen || profileOpen || !replacement.empty();}
     bool canUndoWish()const{
         return lastWish && !choosingOption() && (tab==goals ||
                (lastWish->fromTab==tab && lastWish->fromBuild==bindMonster && !bindUnit));
@@ -671,7 +673,7 @@ struct Controls : JournalPage {
     }
     void show(HWND owner,std::shared_ptr<const Snapshot> snapshot){
         cursor=-1;
-        trainingOpen=false;preferenceOpen=false;profileOpen=false;quickOpen=false;editLabels=false;replacement.clear();lastWish.reset();
+        advisorOpen=false;trainingOpen=false;preferenceOpen=false;profileOpen=false;quickOpen=false;editLabels=false;replacement.clear();lastWish.reset();
         selected=0;history.clear();bindMonster=0;bindUnit=0;selectedUnit=0;infoPage=0;previewId=0;locked=skillLocked=filterOpen=sortOpen=false;
         game=owner;frozen=std::move(snapshot);hover=-1;page=0;
         if(!offline && !frozen && tab==nearby)tab=dex;
@@ -726,10 +728,11 @@ struct Controls : JournalPage {
             skillDrillStack.clear();treeView=true;routeFocusOnly=true;page=0;cursor=-1;
         }
         if(action!=profileMenu)profileOpen=false;
+        advisorOpen=action==showAdvisor && inRanch() && !advisorOpen;
         if(action!=replaceSlot)replacement.clear();
         if(action==cancelReplace)cursor=-1;
-        if(action==profileMenu){
-            filterOpen=sortOpen=preferenceOpen=false;profileOpen=!profileOpen;
+        if(action==profileMenu || action==showAdvisor){
+            filterOpen=sortOpen=preferenceOpen=false;profileOpen=action==profileMenu && !profileOpen;
             hoverTrait.clear();hoverSkill=false;cursor=-1;
             if(hwnd){SetFocus(hwnd);InvalidateRect(hwnd,nullptr,FALSE);UpdateWindow(hwnd);}
             return;
@@ -1511,7 +1514,7 @@ struct Controls : JournalPage {
                 button({26,511,407,37},L"←   返回原野设置    Esc",editTags);
             }else{
             segment(151,L"原野模式",mode,opts.mode,{Options::modes[0],Options::modes[1],Options::modes[2]});
-            segment(194,L"",mode+3,opts.mode,{Options::modes[3],Options::modes[4],Options::modes[5]});
+            segment(194,L"",mode+3,opts.mode-3,{Options::modes[3],Options::modes[4],Options::modes[5]});
             text(g,L"文字上限",25,247,102,14,white,true);
             for(int i=0;i<4;++i)button({133+77*i,240,70,34},std::to_wstring(Options::limits[i])+L" 条",limitTags,opts.cap==i,Species(i));
             button({26,286,130,35},opts.merge?L"同种合并  开":L"同种合并  关",mergeTags,opts.merge);
@@ -1551,8 +1554,9 @@ struct Controls : JournalPage {
                     if(!search)text(g,ranchQuery.empty()?L"名字、技能、地点":ranchQuery,60,146,138,14,soft);
                 }else button({24,139,177,38},std::wstring(L"原野 · ")+(medalFocus?L"只看徽章":Options::modes[opts.mode])+L"  ▾",quickMode,quickOpen);
                 if(!offline)button({211,139,60,38},L"附近",showField,!inRanch());
-                button({offline?213:275,139,offline?104:66,38},offline?L"持有":L"牧场",showRanch,inRanch() && ranchView!=showReserves);
-                button({offline?323:345,139,offline?115:93,38},L"保留 "+std::to_wstring(book.reservedSpeciesCount())+L" 种",showReserves,ranchView==showReserves);
+                button({offline?213:275,139,offline?70:52,38},offline?L"持有":L"牧场",showRanch,inRanch() && ranchView!=showReserves);
+                if(inRanch())button({offline?289:331,139,offline?70:51,38},L"推荐",showAdvisor,advisorOpen);
+                button({offline?365:inRanch()?386:331,139,offline?73:inRanch()?52:107,38},L"保留",showReserves,ranchView==showReserves);
             }
             if(ids.empty() && inRanch()){
                 bool filtered=!ranchQuery.empty(),held=ranchView==showReserves;
@@ -1664,6 +1668,29 @@ struct Controls : JournalPage {
                 showId=(link==book.links.end()?book.links.begin():link)->second;
             }
             if(profileOpen)profilePanel();
+            else if(advisorOpen && inRanch()){
+                Profiles::backdrop(g,0xff274863);
+                text(g,L"新手配队  ·  现有技能",480,98,334,20,white,true);
+                const bool ready=book.hasProfile() && !book.waitingForSave && (offline || book.liveRanch);
+                if(!ready)text(g,L"等待识别存档并同步牧场",480,150,334,15,gold);
+                else{
+                    text(g,offline?L"上次同步记录  ·  请在游戏中核对":L"当前牧场  ·  优先补齐主力缺少的招式",480,135,334,14,soft);
+                    int y=168;
+                    for(const auto& row:ranchAdvice(book,art)){
+                        text(g,row.role,480,y,108,16,white,true);
+                        if(auto u=row.unit){
+                            auto status=row.covered?L"主力已有":row.invest==0?L"可上阵":row.missing()?L"需培养":L"可加点";
+                            text(g,std::wstring(status)+L" · "+book.name(u->species)+L" #"+std::to_wstring(u->uid),580,y,238,14,row.covered?mint:gold,true);
+                            text(g,row.skill+L"  "+std::to_wstring(row.threshold)+L" SP → "+row.move,480,y+23,334,14,white);
+                            auto next=row.invest?L"需投入 "+std::to_wstring(row.invest)+L" SP，尚缺 "+std::to_wstring(row.missing())+L" SP":
+                                std::wstring(Individual::partyLabel(u->party))+L" · 已学会";
+                            text(g,next,480,y+45,334,13,soft);
+                        }else text(g,L"未找到已确认的候选",580,y,238,14,soft);
+                        y+=82;
+                    }
+                    text(g,L"各项独立，不能重复花费 SP。换人前核对体型和空位。",480,507,338,12,skyBlue);
+                }
+            }
             else if(quickOpen){
                 Profiles::backdrop(g,0xff265359);
                 text(g,L"原野显示",480,98,314,20,white,true);
@@ -2348,7 +2375,8 @@ struct Controls : JournalPage {
                 if((page+1)*perPage<int(ids.size()))button({345,525,92,30},L"下一页",next);
         }
         SolidBrush line{Color(0xff304157)};g.FillRectangle(&line,24,571,808,1);
-        if(trainingOpen)text(g,L"Esc   收起进度",704,584,131,13,soft);
+        if(advisorOpen)text(g,L"Esc   收起推荐",704,584,131,13,soft);
+        else if(trainingOpen)text(g,L"Esc   收起进度",704,584,131,13,soft);
         else if(profileOpen || preferenceOpen || !replacement.empty())
             text(g,profileOpen?L"Esc   收起档案":preferenceOpen?L"Esc   收起比较":L"Esc   取消替换",704,584,131,13,soft);
         else if(sortOpen)
@@ -2459,6 +2487,7 @@ struct Controls : JournalPage {
             case VK_ESCAPE:
                 if(!c->replacement.empty())c->act(cancelReplace);
                 else if(c->quickOpen)c->act(quickMode);
+                else if(c->advisorOpen)c->act(showAdvisor);
                 else if(c->profileOpen)c->act(profileMenu);
                 else if(c->tab==settings && c->editLabels)c->act(editTags);
                 else if(c->preferenceOpen)c->act(prefer);

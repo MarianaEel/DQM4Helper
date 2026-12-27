@@ -203,7 +203,39 @@ static void testCoInheritanceAndCrossGoal(){
     assert(cross.plan.unmet==0 && cross.plan.missing.empty() && cross.plan.steps.size()==2);
     std::cout<<"Source breeding cost, multi-skill co-inheritance and cross-goal optimization OK\n";
 }
+static void testRanchAdvice(){
+    Controls c;
+    c.art.load("data");
+    c.offline=true;c.tab=Controls::nearby;
+    c.act(Controls::showAdvisor);
+    assert(c.advisorOpen && c.choosingOption());
+    c.act(Controls::showAdvisor);
+    assert(!c.advisorOpen);
+    auto& b=c.book;
+    b.autoSaveHash=42;
+    Individual u;
+    u.synced=true;u.species=10001;u.uid=3;u.party=1;u.unspentSp=2;
+    u.skills={{L"史莱姆源力",5},{L"爆炸之心",1}};
+    b.units.push_back(u);
+    auto rows=ranchAdvice(b,c.art);
+    assert(rows[0].move==L"霍伊米" && rows[0].invest==5 && rows[0].missing()==3);
+    assert(rows[1].move==L"伊奥" && rows[1].invest==2 && !rows[1].missing());
+    assert(!rows[2].unit && rows[3].covered);
+    u.uid=6;u.party=3;u.skills={{L"史莱姆源力",10}};
+    b.units.push_back(u);
+    rows=ranchAdvice(b,c.art);
+    assert(rows[0].unit->uid==6 && !rows[0].covered);
+    b.units[0].skills[0].sp=10;
+    assert(ranchAdvice(b,c.art)[0].covered);
+    b.units[0].skills[0].sp=-1;b.units[1].synced=false;
+    assert(!ranchAdvice(b,c.art)[0].unit);
+    b.waitingForSave=true;
+    assert(!ranchAdvice(b,c.art)[1].unit);
+    b.waitingForSave=false;b.autoSaveHash=0;
+    assert(!ranchAdvice(b,c.art)[1].unit);
+}
 int main(){
+    testRanchAdvice();
     testSkillAllocation();
     testCoInheritanceAndCrossGoal();
     GdiplusStartupInput input;ULONG_PTR token{};
@@ -303,6 +335,12 @@ int main(){
             auto mixed=arrange(busy,1280,720,{},1,false,true);
             assert(mixed.size()==3 && mixed[0].card.actor.species==10004);
             assert(std::count_if(mixed.begin(),mixed.end(),[](const auto& l){return l.card.format==1;})==2);
+            {
+                auto nearSide=busy[0];nearSide.actor.x=.12f;nearSide.actor.y=.5f;
+                auto farCenter=busy[0];farCenter.actor.x=.5f;farCenter.actor.y=.3f;
+                auto merged=arrange({nearSide,farCenter},1280,720,{},5,true,true);
+                assert(merged.size()==1 && std::abs(merged[0].card.actor.x-.12f)<.001f);
+            }
             TagStability stability;
             for(auto now:{0,100,120}){
                 auto frame=busy;stability.filter(frame,7,now);
@@ -863,6 +901,18 @@ int main(){
             render(L"build/profile-picker.png");
             c.act(Controls::setProfile+1);
             assert(!c.profileOpen && c.book.activeSlot==1 && c.book.units.empty());
+            {
+                Individual advisorSlime;
+                advisorSlime.uid=3;advisorSlime.species=10003;advisorSlime.synced=true;advisorSlime.party=1;
+                advisorSlime.skills={{L"史莱姆源力",5},{L"爆炸之心",1}};advisorSlime.unspentSp=2;
+                c.book.units.push_back(advisorSlime);
+                c.book.liveRanch=true;
+                press(351,155);assert(c.advisorOpen);
+                render(L"build/ranch-advisor.png");
+                c.act(Controls::showAdvisor);
+                c.book.liveRanch=false;
+                c.book.units.clear();
+            }
             c.previewId=10129;c.act(Controls::monsterUnits);
             assert(c.infoMode==Controls::monsterUnits);
             // Individual #1: reserved, 主力, S, Lv 20, +25, 全体恢复 (SP 30)

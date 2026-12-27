@@ -116,8 +116,9 @@ inline bool medal(const std::wstring& s){
     return s==L"ちいさなメダル" || s==L"小さなメダル" || s==L"Mini Medal" || s==L"小徽章";
 }
 inline Kind container(const std::wstring& s){
-    if(s==L"茶宝箱" || s==L"木箱" || s==L"Wooden Chest")return Kind::crate;
-    if(s==L"宝箱" || s==L"緑宝箱" || s==L"赤宝箱" || s==L"Chest")return Kind::chest;
+    if(s==L"茶宝箱" || s==L"木箱" || s==L"木の宝箱" || s==L"Wooden Chest" || s==L"Crate")return Kind::crate;
+    if(s==L"宝箱" || s==L"緑宝箱" || s==L"赤宝箱" || s==L"Chest" || s==L"Treasure chest" ||
+       s.find(L"宝箱")!=std::wstring::npos)return Kind::chest;
     return Kind::pot;
 }
 struct Sheet {
@@ -186,7 +187,7 @@ struct Sheet {
             if((p.kind==Kind::pot)!=(k==Kind::pot))return;
             auto value=Reward::other;
             if(kind!=L"擬態" && (medal(item) || medal(kind))){
-                value=random || (slot.amount.size==4 && read<int>(row,slot.amount.offset)>0)
+                value=(random || k!=Kind::pot || (slot.amount.size==4 && read<int>(row,slot.amount.offset)>0))
                     ?Reward::medal:Reward::unknown;
             }
             p.outcomes[p.slots++]=value;
