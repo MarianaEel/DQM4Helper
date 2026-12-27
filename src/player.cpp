@@ -263,11 +263,15 @@ int controlTest(){
         ui.book.units.push_back(sampleUnit);
         if(!press(ui.showAdvisor) || !ui.advisor.current() || !press(ui.buildLock) || !ui.advisor.locked)return 101;
         if(!press(ui.buildLock) || !press(ui.buildRoles) || !ui.roleView || !press(ui.buildRoles))return 102;
+        if(!press(ui.huntSetup) || !press(ui.huntArea) || !press(ui.huntTime) ||
+           !press(ui.huntLimit) || !press(ui.huntLimit) || !press(ui.huntPreview) || !ui.previewG ||
+           !press(ui.huntPreview) || !press(ui.huntSetup))return 106;
         for(uint32_t n=1;n<8;++n){
             sampleUnit.uid=99+n;ui.book.units.push_back(sampleUnit);
         }
         if(!press(ui.partyToggle) || !ui.partyView || !press(ui.partyCost) || !press(ui.partyScene) ||
            !press(ui.partyRow) || ui.squad.row<0 || !press(ui.partyBack))return 104;
+        if(!press(ui.huntParty) || !press(ui.huntList) || !ui.showHunt || !press(ui.huntList) || !press(ui.huntParty))return 107;
         if(!press(ui.partyAdopt) || !ui.squad.adopted || !press(ui.partySteps) || !ui.squad.checklist ||
            !press(ui.partyUndo) || ui.squad.adopted || !press(ui.partyToggle))return 105;
         if(!press(ui.buildFilter) || !press(ui.buildSelect) || !press(ui.showAdvisor) || ui.advisorOpen)return 103;
@@ -326,6 +330,7 @@ int controlTest(){
     std::filesystem::remove(root/L"reserves.txt");
     std::filesystem::remove(root/L"profile.ini");
     std::filesystem::remove(root/L"profile-1.txt");
+    std::filesystem::remove(root/L"explore-slot1.txt");
     std::filesystem::remove(root/L"profile-2.txt");
     DestroyWindow(ui.hwnd);
     std::filesystem::remove(root/L"medals.ini");
@@ -505,12 +510,21 @@ int run(bool test,DWORD pid){
             int w=int(rc.right/scale),height=int(rc.bottom/scale);
             ui.book.refresh(*s,ui.pins,&ui.art.skillCtx);
             auto rows=field::Field(r).cards(ui.book.needs);
+            std::map<Species,int> toCatch;
+            if(ranchReady && ui.squad.adopted && ui.squad.save==ui.book.autoSaveHash &&
+               ui.squad.slot==ui.book.activeSlot && !ui.book.waitingForSave)
+                toCatch=ui.squad.adopted->missing(ui.book);
             for(auto& card:rows)if(ui.book.entries.contains(card.actor.species)){
                 auto& entry=ui.book.entries.at(card.actor.species);
                 card.rank=entry.rank;
                 card.medal=ui.notifyMedals && hud::medalCandidate(card.actor.species);
                 if(ui.book.skillSources.contains(card.actor.species))
                     card.skillTag=ui.book.skillSources.at(card.actor.species);
+                if(auto need=toCatch.find(card.actor.species);need!=toCatch.end()){
+                    card.shortage=std::max<int64_t>(card.shortage.value_or(0),need->second);
+                    card.target=std::max(card.target,card.owned.value_or(0)+need->second);
+                    card.skillTag=L"阵容补抓 ×"+std::to_wstring(need->second);
+                }
                 auto& family=entry.family;
                 auto& needs=ui.book.plan.families;
                 if(needs.contains(family) && !card.target){

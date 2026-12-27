@@ -33,6 +33,7 @@ function Test-Original {
     Test-File 'build/profile-1.txt' 'user'
     Test-File 'build/save-0123456789abcdef.txt' 'user'
     Test-File 'build/ranch-save-0123456789abcdef.txt' 'snapshot'
+    Test-File 'build/explore-0123456789abcdef.txt' 'places'
     Test-File 'build/field/THIRD_PARTY_LICENSES.txt' 'old'
     if([IO.File]::Exists((Join-Path $dst 'README.md'))){throw 'Partial install'}
     if([IO.Directory]::GetDirectories($dst,'.update-*').Length){throw 'Stale transaction'}
@@ -48,6 +49,7 @@ try{
     [IO.File]::WriteAllText((Join-Path $dst 'build/profile-1.txt'),'user')
     [IO.File]::WriteAllText((Join-Path $dst 'build/save-0123456789abcdef.txt'),'user')
     [IO.File]::WriteAllText((Join-Path $dst 'build/ranch-save-0123456789abcdef.txt'),'snapshot')
+    [IO.File]::WriteAllText((Join-Path $dst 'build/explore-0123456789abcdef.txt'),'places')
     $preferences='build/start-minimized.flag','build/close-to-tray.flag','build/follow-steam.flag'
     foreach($pref in $preferences){[IO.File]::WriteAllText((Join-Path $dst $pref),'1')}
     $version=[UpdatePackage]::Version
@@ -85,6 +87,7 @@ try{
     Test-File 'build/profile-1.txt' 'user'
     Test-File 'build/save-0123456789abcdef.txt' 'user'
     Test-File 'build/ranch-save-0123456789abcdef.txt' 'snapshot'
+    Test-File 'build/explore-0123456789abcdef.txt' 'places'
     foreach($pref in $preferences){Test-File $pref '1'}
     if($Package){
         $path=(Resolve-Path -LiteralPath $Package).Path

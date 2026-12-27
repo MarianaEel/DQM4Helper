@@ -1,5 +1,6 @@
 #pragma once
 #include "bestiary.hpp"
+#include "hunting.hpp"
 #include <tuple>
 
 namespace hud {
@@ -61,10 +62,19 @@ struct RanchBuild {
     std::vector<BuildMove> moves;
     int strength=0,score=0,sp=0,levels=0;
     std::wstring carry;
+    std::map<Species,std::wstring> spots;
+    bool estimated=false;
+    int catches()const{return int(std::count_if(stock.begin(),stock.end(),[](auto& u){return !u.uid;}));}
+    std::map<Species,int> hunt()const{
+        std::map<Species,int> n;
+        for(auto& u:stock)if(!u.uid)++n[u.species];
+        return n;
+    }
     int depth()const{return int(stock.size())-1;}
     int role()const{return moves.front().role;}
     int gap()const{return depth()?0:std::max(0,sp-stock.front().unspentSp);}
     const wchar_t* stage()const{
+        if(!depth() && catches())return L"捕获后培养";
         if(depth())return mid?L"两次配种":L"一次配种";
         return !sp?L"已经成型":gap()?L"继续练级":L"现在加点";
     }
@@ -118,7 +128,8 @@ struct BuildAdvisor {
     std::vector<RanchBuild> partyPool;
     std::map<std::pair<Species,int>,int> bredBest;
     uint64_t generation=0;
-    std::array<std::vector<RanchBuild>,4> lists; // mixed, direct, one step, two steps
+    HuntAccess access;
+    std::array<std::vector<RanchBuild>,5> lists; // mixed, direct, one step, two steps, hunt
     std::array<int,3> mainPower{};
     std::array<int,3> mainGap{};
     std::vector<Individual> snapshot;
@@ -136,12 +147,13 @@ struct BuildAdvisor {
         if(locked){locked.reset();changed=false;}
         else if(auto pick=current())locked=*pick;
     }
-    void update(const Book& book,const Profiles& art,bool offline){
+    void update(const Book& book,const Profiles& art,bool offline,const HuntAccess& hunt={}){
         if(!book.hasProfile() || book.waitingForSave || (!offline && !book.liveRanch)){
             *this={};return;
         }
         if(save!=book.autoSaveHash || slot!=book.activeSlot)*this={};
-        if(initialized && snapshot==book.units && reserves==book.reserves)return;
+        if(initialized && snapshot==book.units && reserves==book.reserves && access==hunt)return;
+        access=hunt;
         save=book.autoSaveHash;slot=book.activeSlot;initialized=true;
         snapshot=book.units;reserves=book.reserves;
         ++generation;partyPool.clear();bredBest.clear();
@@ -179,40 +191,69 @@ struct BuildAdvisor {
             if(pool.size()>4)pool.resize(4);
             for(auto u:pool)families[book.entries.at(id).family].push_back(u);
         }
-        for(auto& [family,pool]:families){
-            std::sort(pool.begin(),pool.end(),[](auto x,auto y){
-                return std::tuple{-x->level,x->party,x->uid}<std::tuple{-y->level,y->party,y->uid};
-            });
-            if(pool.size()>8)pool.resize(8);
-        }
-        struct Pair {const Individual *a,*b;};
-        std::map<Species,std::vector<Pair>> first;
-        // Only explicit pairs and fixed + family. Pure family outcomes depend on plus/rank.
-        for(const auto& [id,e]:book.entries)for(const auto& r:e.recipes){
-            if(!supported(r))continue;
-            for(auto a:pools[r.parents[0]])for(auto b:r.parents.size()==2?pools[r.parents[1]]:families[r.b]){
-                if(a==b)continue;
-                auto& ways=first[id];
-                if(ways.size()<8)ways.push_back({a,b});
-                offer(evaluate(art,id,0,{a,b}));
+        // UID zero is reserved for a prospective catch. It never enters the real ranch.
+        std::vector<Individual> wild;
+        wild.reserve(2*access.places.size());
+        for(const auto& [id,place]:access.places){
+            if(!access.limit || !book.entries.contains(id) || !art.innateSkill.contains(id))continue;
+            int extra=std::max(0,book.reserve(id)-counts[id]);
+            for(int i=0;i<std::min(2,access.limit);++i){
+                auto& u=wild.emplace_back();u.species=id;
+                u.skills={{art.innateSkill.at(id),0}};
+                if(!i && !counts[id]){
+                    auto b=evaluate(art,id,0,{&u});
+                    if(!b.moves.empty())offer(std::move(b));
+                }
+                if(extra || !access.breeding || int(pools[id].size())>=2)continue;
+                pools[id].push_back(&u);
+                families[book.entries.at(id).family].push_back(&u);
             }
         }
-        for(const auto& [id,e]:book.entries)for(const auto& r:e.recipes){
-            if(!supported(r))continue;
-            auto extend=[&](Species mid,const std::vector<const Individual*>& others){
-                auto it=first.find(mid);
-                if(mid==id || it==first.end())return;
-                for(auto [a,b]:it->second)for(auto c:others){
-                    if(c!=a && c!=b)offer(evaluate(art,id,mid,{a,b,c}));
+        auto justified=[&](std::initializer_list<const Individual*> stock){
+            int n=0;
+            for(auto u:stock)if(!u->uid){
+                if(++n>access.limit)return false;
+                for(auto existing:pools.at(u->species))
+                    if(existing->uid && std::find(stock.begin(),stock.end(),existing)==stock.end())return false;
+            }
+            return true;
+        };
+        if(access.breeding){
+            for(auto& [family,pool]:families){
+                std::sort(pool.begin(),pool.end(),[](auto x,auto y){
+                    return std::tuple{-x->level,x->party,x->uid}<std::tuple{-y->level,y->party,y->uid};
+                });
+                if(pool.size()>8)pool.resize(8);
+            }
+            struct Pair {const Individual *a,*b;};
+            std::map<Species,std::vector<Pair>> first;
+            // Only explicit pairs and fixed + family. Pure family outcomes depend on plus/rank.
+            for(const auto& [id,e]:book.entries)for(const auto& r:e.recipes){
+                if(!supported(r))continue;
+                for(auto a:pools[r.parents[0]])for(auto b:r.parents.size()==2?pools[r.parents[1]]:families[r.b]){
+                    if(a==b || (!a->uid && !b->uid && access.limit<2))continue;
+                    auto& ways=first[id];
+                    if(ways.size()<8)ways.push_back({a,b});
+                    if(justified({a,b}))offer(evaluate(art,id,0,{a,b}));
                 }
-            };
-            if(r.parents.size()==2){
-                extend(r.parents[0],pools[r.parents[1]]);
-                if(r.parents[0]!=r.parents[1])extend(r.parents[1],pools[r.parents[0]]);
-            }else{
-                extend(r.parents[0],families[r.b]);
-                if(!pools[r.parents[0]].empty())for(const auto& [mid,ways]:first)
-                    if(book.entries.at(mid).family==r.b)extend(mid,pools[r.parents[0]]);
+            }
+            for(const auto& [id,e]:book.entries)for(const auto& r:e.recipes){
+                if(!supported(r))continue;
+                auto extend=[&](Species mid,const std::vector<const Individual*>& others){
+                    auto it=first.find(mid);
+                    if(mid==id || it==first.end())return;
+                    for(auto [a,b]:it->second)for(auto c:others){
+                        if(c!=a && c!=b && justified({a,b,c}))offer(evaluate(art,id,mid,{a,b,c}));
+                    }
+                };
+                if(r.parents.size()==2){
+                    extend(r.parents[0],pools[r.parents[1]]);
+                    if(r.parents[0]!=r.parents[1])extend(r.parents[1],pools[r.parents[0]]);
+                }else{
+                    extend(r.parents[0],families[r.b]);
+                    if(!pools[r.parents[0]].empty())for(const auto& [mid,ways]:first)
+                        if(book.entries.at(mid).family==r.b)extend(mid,pools[r.parents[0]]);
+                }
             }
         }
         // Keep the quickest build, then prefer a different unmet role where possible.
@@ -232,11 +273,12 @@ struct BuildAdvisor {
             if(best)lists[0].push_back(*best);
         };
         for(int d=1;d<=3;++d)add(d);
+        if(lists[0].size()<3)add(4);
         for(int i=0;i<2;++i)for(int d=1;d<=3 && lists[0].size()<3;++d)add(d);
         if(locked){
             changed=true;
-            for(const auto& b:lists[locked->depth()+1])
-                if(b.target==locked->target && b.mid==locked->mid && b.stock==locked->stock)changed=false;
+            for(const auto& b:lists[locked->catches()?4:locked->depth()+1])
+                if(b.target==locked->target && b.mid==locked->mid && b.stock==locked->stock && b.spots==locked->spots)changed=false;
         }
     }
 private:
@@ -249,27 +291,34 @@ private:
     }
     void offer(RanchBuild b){
         if(b.moves.empty())return;
-        b.score=b.strength+(mainPower[b.role()]?0:14)-std::min(30,b.gap())-b.levels;
-        if(b.depth() && std::all_of(b.stock.begin(),b.stock.end(),[](const auto& u){return u.size==1;})){
-            auto key=std::pair{b.target,b.depth()};
+        int catches=b.catches();
+        if(catches>access.limit)return;
+        for(auto& u:b.stock)if(!u.uid)b.spots[u.species]=access.places.at(u.species);
+        b.estimated=catches && access.estimated;
+        b.score=b.strength+(mainPower[b.role()]?0:14)-(catches?5*catches:std::min(30,b.gap()))-b.levels;
+        if((b.depth() || catches) && std::all_of(b.stock.begin(),b.stock.end(),[](const auto& u){return !u.uid || u.size==1;})){
+            auto key=std::pair{b.target,b.depth()+3*catches};
             auto [it,added]=bredBest.try_emplace(key,int(partyPool.size()));
             if(added)partyPool.push_back(b);
             else if(partyPool[it->second].score<b.score)partyPool[it->second]=b;
         }
-        auto& list=lists[b.depth()+1];
         auto cmp=[](const auto& a,const auto& c){
             if(a.score!=c.score)return a.score>c.score;
             if(a.sp!=c.sp)return a.sp<c.sp;
             if(a.target!=c.target)return a.target<c.target;
             return a.stock.front().uid<c.stock.front().uid;
         };
+        auto insert=[&](auto& list){
         auto it=std::find_if(list.begin(),list.end(),[&](const auto& item){return item.target==b.target;});
         if(it!=list.end()){
             if(!cmp(b,*it))return;
             list.erase(it);
         }
-        list.insert(std::lower_bound(list.begin(),list.end(),b,cmp),std::move(b));
+        list.insert(std::lower_bound(list.begin(),list.end(),b,cmp),b);
         if(list.size()>3)list.pop_back();
+        };
+        if(catches)insert(lists[4]);
+        if(b.depth() || !catches)insert(lists[b.depth()+1]);
     }
     RanchBuild evaluate(const Profiles& art,Species id,Species mid,std::initializer_list<const Individual*> stock,bool immediate=false){
         RanchBuild b;b.target=id;b.mid=mid;
@@ -279,7 +328,7 @@ private:
         std::map<std::wstring,int> trees;
         for(auto u:stock){
             for(const auto& s:u->skills)if(s.sp>=0)trees[s.name]=bred?0:s.sp;
-            if(bred)b.levels+=std::max(0,10-u->level)+(u->party==2?5:0);
+            if(bred)b.levels+=!u->uid?4:std::max(0,10-u->level)+(u->party==2?5:0);
         }
         if(bred)for(auto species:{id,mid})if(art.innateSkill.contains(species))trees[art.innateSkill.at(species)]=0;
         if(cacheTarget!=id || !bred){nodeCache.clear();cacheTarget=id;}
@@ -306,15 +355,15 @@ private:
                     if(!m.need)mainPower[m.role]=std::max(mainPower[m.role],m.value);
                     if(unit.unspentSp>=0)mainGap[m.role]=std::min(mainGap[m.role],std::max(0,m.need-unit.unspentSp));
                 }
-                if(m.value && (bred || !m.need || unit.unspentSp>=0))nodes.push_back(std::move(m));
+                if(m.value && (bred || !unit.uid || !m.need || unit.unspentSp>=0))nodes.push_back(std::move(m));
             }
             for(const auto& move:nodes)options.push_back(&move);
         }
         if(!bred)cacheTarget=0;
         auto utility=[&](const BuildMove& m){
-            const int shortage=bred?m.need:std::max(0,m.need-unit.unspentSp);
+            const int shortage=bred || !unit.uid?m.need:std::max(0,m.need-unit.unspentSp);
             return m.value-std::min(32,shortage/2)-m.goal/12-(m.role==5?m.goal/5:0)
-                -(!bred && m.need && shortage>0?14:0);
+                -(!bred && unit.uid && m.need && shortage>0?14:0);
         };
         std::stable_sort(options.begin(),options.end(),[&](auto x,auto y){return utility(*x)>utility(*y);});
         auto core=std::find_if(options.begin(),options.end(),[&](auto m){return m->role<(immediate?5:3);});
@@ -323,7 +372,7 @@ private:
         for(auto option:options){
             const auto& m=*option;
             if(b.moves.size()==3)break;
-            if(m.need>30 || (!bred && unit.unspentSp<0 && m.need))continue;
+            if(m.need>30 || (!bred && unit.uid && unit.unspentSp<0 && m.need))continue;
             if(std::any_of(b.moves.begin(),b.moves.end(),[&](auto& x){return x.tree==m.tree || x.role==m.role;}))continue;
             if(!bred && b.sp<=unit.unspentSp && b.sp+m.need>unit.unspentSp)continue;
             b.moves.push_back(m);b.sp+=m.need;b.strength+=m.value/3;

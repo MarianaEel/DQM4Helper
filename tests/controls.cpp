@@ -351,7 +351,61 @@ static void testParties(){
     p.adopt();++b.autoSaveHash;sync();assert(!p.adopted);
     b.waitingForSave=true;sync();assert(p.plan().members.empty());
 }
+static void testHunting(){
+    Book book;Profiles art;BuildAdvisor builds;PartyPlanner party;
+    assert(book.load("data"));art.load("data");book.activeSlot=1;
+    auto dir=std::filesystem::temp_directory_path()/(L"dqm4-hunting-"+std::to_wstring(GetCurrentProcessId()));
+    assert(std::filesystem::create_directory(dir));
+    Exploration e;e.sync(book,dir);
+    assert(e.access().places.empty() && !e.breeding);
+    e.manual=true;e.open={L"枯木地区 · 干巴荒野",L"枯木地区 · 枯木平原"};
+    auto allowed=e.access();
+    assert(allowed.places.contains(10054) && allowed.places.at(10262).ends_with(L"仅限草丛"));
+    for(Species no:{10069u,10004u,10063u,10099u,10012u,10203u})assert(!allowed.places.contains(no));
+    e.time=1;assert(e.access().places.contains(10069) && !e.access().places.contains(10004));
+    e.time=2;assert(!e.access().places.contains(10069) && e.access().places.contains(10004));
+    e.logCleared=true;assert(e.access().places.contains(10063));e.logCleared=false;
+    e.open.insert(L"枯木地区 · 沉默祠堂·地下1楼");
+    e.limit=1;e.persist();assert(!e.error);
+    Exploration reloaded;reloaded.sync(book,dir);
+    assert(reloaded.open==e.open && reloaded.limit==1 && !reloaded.time && reloaded.manual);
+    book.activeSlot=2;reloaded.sync(book,dir);assert(reloaded.open.empty());
+    book.activeSlot=1;
+    auto add=[&](Species id,int pos){
+        Individual u;u.uid=uint32_t(book.units.size()+1);u.species=id;u.synced=true;
+        u.level=10;u.size=1;u.party=pos;u.unspentSp=12;u.skills={{art.innateSkill.at(id),0}};
+        book.units.push_back(u);
+    };
+    add(10084,3);add(10203,1);add(10041,2);
+    for(int i=0;i<6;++i)add(10003,3);
+    e.time=1;
+    builds.update(book,art,true,e.access());
+    assert(!builds.lists[4].empty() && builds.lists[2].empty() && builds.lists[3].empty());
+    party.sync(builds,book,art);party.withCatch=true;party.generation=0;party.sync(builds,book,art);
+    assert(party.plan().full() && !party.plan().steps && party.plan().catches.size()==1);
+    party.adopt();auto needed=party.plan().missing(book);
+    assert(needed.size()==1 && needed.begin()->second==1);
+    add(needed.begin()->first,3);assert(party.plan().missing(book).empty());
+    e.breeding=true;
+    HuntAccess one=e.access();one.places={{10203,L"沉默祠堂"}};
+    builds.update(book,art,true,one);
+    bool two=false;
+    for(auto& b:builds.partyPool){
+        assert(b.catches()<=1);
+        for(auto& u:b.stock)if(b.depth())assert(u.party!=1 && !u.reserved);
+        if(b.target==10246 && b.mid && b.catches()==1)two=true;
+    }
+    assert(two);
+    e.limit=0;builds.update(book,art,true,e.access());assert(builds.lists[4].empty());
+    PartyPlan twoCopies;twoCopies.catches[10203]=2;
+    for(auto& u:book.units)twoCopies.original.insert(u.uid);
+    assert(twoCopies.missing(book).at(10203)==2);
+    add(10203,3);assert(twoCopies.missing(book).at(10203)==1);
+    add(10203,3);assert(twoCopies.missing(book).empty());
+    std::filesystem::remove(e.file);std::filesystem::remove(dir);
+}
 int main(){
+    testHunting();
     testParties();
     testShortBuilds();
     testRanchAdvice();
