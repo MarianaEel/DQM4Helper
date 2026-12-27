@@ -797,7 +797,10 @@ struct Controls : JournalPage {
             skillDrillStack.clear();treeView=true;routeFocusOnly=true;page=0;cursor=-1;
         }
         if(action!=profileMenu)profileOpen=false;
-        advisorOpen=action==showAdvisor && inRanch() && !advisorOpen;
+        if(action==showAdvisor){
+            if(!inRanch()){ranchView=showRanch;page=0;advisorOpen=true;populate();}
+            else advisorOpen=!advisorOpen;
+        }else advisorOpen=false;
         if(action!=replaceSlot)replacement.clear();
         if(action==cancelReplace)cursor=-1;
         if(action==profileMenu || action==showAdvisor){
@@ -1846,11 +1849,11 @@ struct Controls : JournalPage {
             }else{
                 if(inRanch()){
                     if(!search)text(g,ranchQuery.empty()?L"名字、技能、地点":ranchQuery,60,146,138,14,soft);
-                }else button({24,139,177,38},std::wstring(L"原野 · ")+(medalFocus?L"只看徽章":Options::modes[opts.mode])+L"  ▾",quickMode,quickOpen);
-                if(!offline)button({211,139,60,38},L"附近",showField,!inRanch());
-                button({offline?213:275,139,offline?70:52,38},offline?L"持有":L"牧场",showRanch,inRanch() && ranchView!=showReserves);
-                if(inRanch())button({offline?289:331,139,offline?70:51,38},L"推荐",showAdvisor,advisorOpen);
-                button({offline?365:inRanch()?386:331,139,offline?73:inRanch()?52:107,38},L"保留",showReserves,ranchView==showReserves);
+                }else button({24,139,162,38},std::wstring(L"原野 · ")+(medalFocus?L"只看徽章":Options::modes[opts.mode])+L"  ▾",quickMode,quickOpen);
+                if(!offline)button({190,139,58,38},L"附近",showField,!inRanch());
+                button({offline?213:252,139,offline?70:58,38},offline?L"持有":L"牧场",showRanch,inRanch() && ranchView!=showReserves);
+                button({offline?289:314,139,offline?70:58,38},L"推荐",showAdvisor,advisorOpen);
+                button({offline?365:376,139,offline?73:62,38},L"保留",showReserves,ranchView==showReserves);
             }
             if(ids.empty() && inRanch()){
                 bool filtered=!ranchQuery.empty(),held=ranchView==showReserves;
