@@ -210,6 +210,8 @@ static void testRanchAdvice(){
     c.act(Controls::showAdvisor);
     assert(c.advisorOpen && c.choosingOption());
     c.act(Controls::showAdvisor);
+    assert(c.advisorOpen);
+    c.act(Controls::showRanch);
     assert(!c.advisorOpen);
     auto& b=c.book;
     b.autoSaveHash=42;
@@ -1082,7 +1084,7 @@ int main(){
                 c.book.liveRanch=true;
                 press(230,105);assert(c.advisorOpen);
                 render(L"build/ranch-advisor.png");
-                c.act(Controls::showAdvisor);
+                c.act(Controls::showRanch);
                 c.book.liveRanch=false;
                 c.book.units.clear();
             }

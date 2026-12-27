@@ -41,7 +41,7 @@ struct JournalPage {
     int view=0,rankFilter=0,familyFilter=0,sortMode=0,skillSort=recommended;
     int skillFilter=0,skillEffect=0,skillScope=0,wishlistFilter=0,loadoutFilter=0;
     int previewSkill=0,goalsMode=0;
-    bool locked=false,skillLocked=false;
+    bool locked=false,skillLocked=false,advisorOpen=false;
 };
 struct Controls : JournalPage {
     static constexpr int width=856,height=616,perPage=5;
@@ -61,12 +61,11 @@ struct Controls : JournalPage {
     std::wstring replacement;
     bool preferenceOpen=false,profileOpen=false,wishSaveError=false;
     bool trainingOpen=false;
-    bool advisorOpen=false;
     BuildAdvisor advisor;
     PartyPlanner squad;
     Exploration exploration;
     bool exploring=false,showHunt=false,previewG=false;
-    bool partyView=false;
+    bool partyView=true;
     bool roleView=false;
     int trainingPage=0;
     uint64_t estimateRevision=0;
@@ -724,12 +723,27 @@ struct Controls : JournalPage {
     }
     void act(int action,Species id=0){
         art.hoverStep=-1;
+        if(inAdvisor() && (action==prev || action==next)){
+            int delta=action==next?1:-1;
+            if(exploring){
+                int per=9,pages=std::max(1,(int(exploration.zones.size())+per-1)/per);
+                exploration.page=std::clamp(exploration.page+delta,0,pages-1);
+            }else if(partyView && !showHunt){
+                int n=int(squad.plan().members.size());
+                if(n>0)squad.row=std::clamp((squad.row<0?0:squad.row)+delta,0,n-1);
+            }else if(!partyView && !roleView && !advisor.locked){
+                int n=int(advisor.lists[advisor.filter].size());
+                if(n>0)advisor.index=std::clamp(advisor.index+delta,0,n-1);
+            }
+            hover=-1;
+            if(hwnd)InvalidateRect(hwnd,nullptr,FALSE);
+            return;
+        }
         if(action>=buildFilter && action<=advisorWish){
-            if(!advisorOpen || !inRanch())return;
+            if(!inAdvisor())return;
             if(action==advisorSingle){exploring=false;partyView=false;roleView=false;showHunt=false;squad.row=-1;}
             if(action==advisorDex && book.entries.contains(id)){
-                advisorOpen=false;
-                enterPage(dex);selected=id;
+                enterPage(dex);advisorOpen=false;selected=id;
                 populate();hover=-1;
                 if(hwnd){SetFocus(hwnd);InvalidateRect(hwnd,nullptr,FALSE);}
                 return;
@@ -739,7 +753,7 @@ struct Controls : JournalPage {
                 if(hwnd){SetFocus(hwnd);InvalidateRect(hwnd,nullptr,FALSE);}
                 return;
             }
-            if(action==huntSetup){exploring=!exploring;if(exploring){partyView=false;roleView=false;showHunt=false;squad.row=-1;}}
+            if(action==huntSetup){exploring=true;partyView=false;roleView=false;showHunt=false;squad.row=-1;}
             if(action==huntList)showHunt=!showHunt;
             if(action==huntParty){squad.withCatch=!squad.withCatch;squad.viewing=false;squad.generation=0;}
             if(action==huntPage)exploration.page=int(id);
@@ -763,16 +777,16 @@ struct Controls : JournalPage {
                 squad.row=-1;squad.viewing=false;
             }
             if(action==partyToggle || action==buildRoles){exploring=false;showHunt=false;}
-            if(action==partyToggle){partyView=!partyView;roleView=false;squad.row=-1;}
-            if(action==buildRoles){roleView=!roleView;partyView=false;}
+            if(action==partyToggle){partyView=true;roleView=false;squad.row=-1;}
+            if(action==buildRoles){roleView=true;partyView=false;}
             if(action==partyScene && id<3){squad.scene=int(id);squad.viewing=false;squad.row=-1;}
             if(action==partyCost && id<3){squad.budget=int(id);squad.viewing=false;squad.row=-1;}
-            if(action==partyRow && id<squad.plan().members.size())squad.row=int(id);
+            if(action==partyRow && id<squad.plan().members.size()){squad.row=int(id);showHunt=false;}
             if(action==partyBack)squad.row=-1;
             if(action==partySteps)squad.checklist=!squad.checklist;
             if(action==partyAdopt && !previewG && !squad.preview.estimated && advisor.snapshot==book.units && advisor.reserves==book.reserves &&
                advisor.save==book.autoSaveHash && advisor.slot==book.activeSlot && !book.waitingForSave &&
-               !reserveLoadError && (offline || book.liveRanch))squad.adopt();
+               !reserveLoadError && (offline || book.liveRanch)){squad.adopt();squad.checklist=true;}
             if(action==partyUndo){squad.undo();squad.generation=0;}
             if(action==partySaved){squad.viewing=!squad.viewing;squad.row=-1;}
             if(action==buildLock)advisor.lock();
@@ -804,9 +818,7 @@ struct Controls : JournalPage {
         }
         if(action!=profileMenu)profileOpen=false;
         if(action==showAdvisor){
-            if(inAdvisor()){
-                advisorOpen=false;
-            }else{
+            if(!inAdvisor()){
                 history.clear();tab=nearby;ranchView=showRanch;page=0;selected=bindMonster=bindUnit=0;
                 filterOpen=sortOpen=preferenceOpen=false;advisorOpen=true;
             }
@@ -815,7 +827,6 @@ struct Controls : JournalPage {
             if(hwnd){SetFocus(hwnd);InvalidateRect(hwnd,nullptr,FALSE);UpdateWindow(hwnd);}
             return;
         }
-        advisorOpen=false;
         if(action!=replaceSlot)replacement.clear();
         if(action==cancelReplace)cursor=-1;
         if(action==profileMenu){
@@ -866,7 +877,7 @@ struct Controls : JournalPage {
         if(action==close){dismiss();return;}
         if(action>=showField && action<=showReserves && !(offline && action==showField)){
             if(tab!=nearby){history.clear();tab=nearby;selected=bindMonster=bindUnit=0;filterOpen=sortOpen=preferenceOpen=false;}
-            ranchView=action;page=0;cursor=-1;previewId=0;locked=false;infoPage=0;
+            advisorOpen=false;ranchView=action;page=0;cursor=-1;previewId=0;locked=false;infoPage=0;
         }
         if(inRanch() && (action==reserveLess || action==reserveMore) && !reserveLoadError && !book.waitingForSave &&
            std::find(ids.begin(),ids.end(),id)!=ids.end()){
@@ -951,7 +962,7 @@ struct Controls : JournalPage {
             }
         }
         if(action>=nearby && action<=settings){
-            history.clear();tab=action;page=0;cursor=-1;selected=bindMonster=0;bindUnit=0;
+            history.clear();tab=action;advisorOpen=false;page=0;cursor=-1;selected=bindMonster=0;bindUnit=0;
             if(action==nearby && !offline)ranchView=showField;
             filterOpen=sortOpen=hoverSkill=false;hoverTrait.clear();infoPage=0;infoMode=attributes;
         }
@@ -2758,8 +2769,7 @@ struct Controls : JournalPage {
                 if((page+1)*perPage<int(ids.size()))button({345,525,92,30},L"下一页",next);
         }
         SolidBrush line{Color(0xff304157)};g.FillRectangle(&line,24,571,808,1);
-        if(advisorOpen)text(g,L"Esc   收起推荐",704,584,131,13,soft);
-        else if(trainingOpen)text(g,L"Esc   收起进度",704,584,131,13,soft);
+        if(trainingOpen)text(g,L"Esc   收起进度",704,584,131,13,soft);
         else if(profileOpen || preferenceOpen || !replacement.empty())
             text(g,profileOpen?L"Esc   收起档案":preferenceOpen?L"Esc   收起比较":L"Esc   取消替换",704,584,131,13,soft);
         else if(sortOpen)
@@ -2808,6 +2818,7 @@ struct Controls : JournalPage {
             saveError?L"写入失败，请检查助手目录权限。":
             showWish?lastWish->message.c_str():
             !replacement.empty()?L"方向键选择要换下的技能   ·   Enter 确认":
+            inAdvisor()?(exploring?L"滚轮翻动右侧子地图  ·  左栏可按大区一键勾选":L"滚轮切换队员或候选  ·  点击右侧「看图鉴」「加愿望单」直达追踪"):
             inRanch()?ranchFooter.c_str():
             tab==routes?L"配种前请确认亲代的等级、加值和血统":
             selected?(ids.empty()?L"Esc 返回上一级":L"Esc 返回上一级   ·   固定后优先按此配方规划"):
@@ -2875,11 +2886,8 @@ struct Controls : JournalPage {
             case VK_ESCAPE:
                 if(!c->replacement.empty())c->act(cancelReplace);
                 else if(c->quickOpen)c->act(quickMode);
-                else if(c->advisorOpen && c->exploring)c->act(huntSetup);
-                else if(c->advisorOpen && c->partyView && c->squad.row>=0)c->act(partyBack);
-                else if(c->advisorOpen && c->partyView && c->showHunt)c->act(huntList);
-                else if(c->advisorOpen)c->act(showAdvisor);
                 else if(c->profileOpen)c->act(profileMenu);
+                else if(c->inAdvisor() && c->partyView && c->showHunt)c->act(huntList);
                 else if(c->tab==settings && c->editLabels)c->act(editTags);
                 else if(c->preferenceOpen)c->act(prefer);
                 else if(c->trainingOpen)c->act(showTraining);

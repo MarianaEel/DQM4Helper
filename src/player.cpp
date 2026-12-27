@@ -261,25 +261,37 @@ int controlTest(){
         sampleUnit.species=10029;sampleUnit.synced=true;sampleUnit.uid=99;sampleUnit.party=3;
         sampleUnit.size=1;sampleUnit.level=8;sampleUnit.unspentSp=10;sampleUnit.skills={{L"史莱姆源力",0}};
         ui.book.units.push_back(sampleUnit);
-        if(!press(ui.showAdvisor) || !ui.advisor.current() || !press(ui.buildLock) || !ui.advisor.locked)return 101;
-        if(!press(ui.buildLock) || !press(ui.buildRoles) || !ui.roleView || !press(ui.buildRoles))return 102;
+        if(!press(ui.showAdvisor) || !ui.inAdvisor() || !ui.partyView)return 101;
+        if(!press(ui.advisorSingle) || !ui.advisor.current() || !press(ui.buildLock) || !ui.advisor.locked)return 101;
+        if(!press(ui.buildLock) || !press(ui.buildRoles) || !ui.roleView)return 102;
         if(!press(ui.huntSetup) || !press(ui.huntRegion) || !ui.exploration.regionSelected(0) ||
            !press(ui.huntRegion) || ui.exploration.regionSelected(0) || !press(ui.huntArea) || !press(ui.huntTime) ||
            !press(ui.huntLimit) || !press(ui.huntLimit) || !press(ui.huntPreview) || !ui.previewG ||
-           !press(ui.huntPreview) || !press(ui.huntSetup))return 106;
+           !press(ui.huntPreview))return 106;
+        // Wheel scroll in Game Progress must stay in Party advisor and page sub-zones.
+        ui.act(ui.next);
+        if(!ui.inAdvisor() || !ui.exploring || ui.exploration.page!=1)return 110;
+        ui.act(ui.prev);
+        if(!ui.inAdvisor() || ui.exploration.page!=0)return 110;
         for(uint32_t n=1;n<8;++n){
             sampleUnit.uid=99+n;ui.book.units.push_back(sampleUnit);
         }
         if(!press(ui.partyToggle) || !ui.partyView || !press(ui.partyCost) || !press(ui.partyScene) ||
            !press(ui.partyRow) || ui.squad.row<0)return 104;
+        // Wheel scroll in Party roster must stay in Party advisor and advance selection.
+        ui.act(ui.next);
+        if(!ui.inAdvisor() || !ui.partyView || ui.squad.row!=1)return 111;
         if(!press(ui.huntParty) || !press(ui.huntList) || !ui.showHunt || !press(ui.huntList) || !press(ui.huntParty))return 107;
-        if(!press(ui.partyAdopt) || !ui.squad.adopted || !press(ui.partySteps) || !ui.squad.checklist ||
+        if(!press(ui.partyAdopt) || !ui.squad.adopted || !ui.squad.checklist || !press(ui.partySteps) || ui.squad.checklist ||
            !press(ui.partyUndo) || ui.squad.adopted || !press(ui.advisorSingle) || ui.partyView)return 105;
         if(!press(ui.buildFilter) || !press(ui.buildSelect) || !press(ui.advisorWish) ||
            !ui.pins.counts.contains(ui.advisor.current()->target))return 108;
         ui.pins.counts.erase(ui.advisor.current()->target);ui.pins.labels.erase(ui.advisor.current()->target);
         if(!press(ui.advisorDex) || ui.advisorOpen || ui.tab!=ui.dex || !ui.selected)return 109;
-        ui.openPage(ui.nearby);ui.act(ui.showRanch);
+        // Returning from Dex must restore the Party advisor tab.
+        ui.act(ui.back);
+        if(!ui.inAdvisor())return 112;
+        ui.act(ui.showRanch);
         ui.book.units.clear();
     }
     if(!press(ui.monsterUnits) || ui.infoMode!=ui.monsterUnits)return 86;
