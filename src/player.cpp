@@ -259,10 +259,17 @@ int controlTest(){
     {
         hud::Individual sampleUnit;
         sampleUnit.species=10029;sampleUnit.synced=true;sampleUnit.uid=99;sampleUnit.party=3;
-        sampleUnit.level=8;sampleUnit.unspentSp=10;sampleUnit.skills={{L"史莱姆源力",0}};
+        sampleUnit.size=1;sampleUnit.level=8;sampleUnit.unspentSp=10;sampleUnit.skills={{L"史莱姆源力",0}};
         ui.book.units.push_back(sampleUnit);
         if(!press(ui.showAdvisor) || !ui.advisor.current() || !press(ui.buildLock) || !ui.advisor.locked)return 101;
         if(!press(ui.buildLock) || !press(ui.buildRoles) || !ui.roleView || !press(ui.buildRoles))return 102;
+        for(uint32_t n=1;n<8;++n){
+            sampleUnit.uid=99+n;ui.book.units.push_back(sampleUnit);
+        }
+        if(!press(ui.partyToggle) || !ui.partyView || !press(ui.partyCost) || !press(ui.partyScene) ||
+           !press(ui.partyRow) || ui.squad.row<0 || !press(ui.partyBack))return 104;
+        if(!press(ui.partyAdopt) || !ui.squad.adopted || !press(ui.partySteps) || !ui.squad.checklist ||
+           !press(ui.partyUndo) || ui.squad.adopted || !press(ui.partyToggle))return 105;
         if(!press(ui.buildFilter) || !press(ui.buildSelect) || !press(ui.showAdvisor) || ui.advisorOpen)return 103;
         ui.book.units.clear();
     }
@@ -338,7 +345,7 @@ HWND foregroundGame(){
     auto name=wcsrchr(path,L'\\');
     return name && !_wcsicmp(name+1,L"DragonQuestMonsters4-Win64-Shipping.exe")?h:nullptr;
 }
-int offlineBook(int page){
+int offlineBook(int page,bool party){
     wchar_t exe[2048]{};
     GetModuleFileNameW(nullptr,exe,2048);
     auto dir=std::filesystem::path(exe).parent_path();
@@ -354,6 +361,7 @@ int offlineBook(int page){
     };
     ui.tab=page;
     ui.show(GetDesktopWindow(),loadStock(dir,ui));ui.game=nullptr;
+    if(party){ui.act(ui.showAdvisor);ui.act(ui.partyToggle);}
     if(page==ui.dex || page==ui.skills || page==ui.medals)SetFocus(ui.search);
     MSG msg{};
     while(ui.opened() && GetMessageW(&msg,nullptr,0,0)>0){
@@ -430,7 +438,7 @@ int run(bool test,DWORD pid){
             auto priorSave=ui.book.autoSaveHash;
             bool changed=ranchReady?ui.book.syncLive(dir,*ranchFrame,ui.reserveLoadError):ui.book.pauseLive();
             if(priorSave!=ui.book.autoSaveHash){
-                ui.advisor={};
+                ui.advisor={};ui.squad.generation=0;
                 saveAt=0;
                 ui.book.dirty=true;
                 ui.bindUnit=ui.selectedUnit=0;
@@ -618,8 +626,9 @@ int wmain(int argc,wchar_t** argv){
     bool test=argc==2 && std::wstring_view(argv[1])==L"--test-replay";
     bool controls=argc==2 && std::wstring_view(argv[1])==L"--test-controls";
     DWORD pid=argc==3 && std::wstring_view(argv[1])==L"--attach"?wcstoul(argv[2],nullptr,10):0;
-    bool offline=argc>=2 && argc<=3 && std::wstring_view(argv[1])==L"--book";
-    int page=offline && argc==3?_wtoi(argv[2]):hud::Controls::dex;
+    bool party=argc==2 && std::wstring_view(argv[1])==L"--party";
+    bool offline=party || (argc>=2 && argc<=3 && std::wstring_view(argv[1])==L"--book");
+    int page=party?hud::Controls::nearby:offline && argc==3?_wtoi(argv[2]):hud::Controls::dex;
     if(offline && (page<hud::Controls::nearby || page>hud::Controls::settings))return 1;
     if(argc>1 && !test && !controls && !pid && !offline)return 1;
     wire::Handle instance((test || controls)?nullptr:CreateMutexW(nullptr,FALSE,L"Local\\DQM4.Companion.UI"));
@@ -629,7 +638,7 @@ int wmain(int argc,wchar_t** argv){
     }
     Gdiplus::GdiplusStartupInput input;ULONG_PTR token{};
     if(Gdiplus::GdiplusStartup(&token,&input,nullptr)!=Gdiplus::Ok)return 7;
-    int result=controls?controlTest():offline?offlineBook(page):run(test,pid);
+    int result=controls?controlTest():offline?offlineBook(page,party):run(test,pid);
     Gdiplus::GdiplusShutdown(token);
     return result;
 }

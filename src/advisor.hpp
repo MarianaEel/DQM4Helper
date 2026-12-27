@@ -114,6 +114,10 @@ inline BuildMove rateMove(const Profiles::Stats& st,const Profiles::Ability& a,
 }
 
 struct BuildAdvisor {
+    // Keep individual choices for the party search, independent of the three display cards.
+    std::vector<RanchBuild> partyPool;
+    std::map<std::pair<Species,int>,int> bredBest;
+    uint64_t generation=0;
     std::array<std::vector<RanchBuild>,4> lists; // mixed, direct, one step, two steps
     std::array<int,3> mainPower{};
     std::array<int,3> mainGap{};
@@ -140,6 +144,7 @@ struct BuildAdvisor {
         if(initialized && snapshot==book.units && reserves==book.reserves)return;
         save=book.autoSaveHash;slot=book.activeSlot;initialized=true;
         snapshot=book.units;reserves=book.reserves;
+        ++generation;partyPool.clear();bredBest.clear();
         nodeCache.clear();
         for(auto& list:lists)list.clear();
         mainPower={};mainGap.fill(INT_MAX);index=0;
@@ -152,6 +157,13 @@ struct BuildAdvisor {
             ++counts[u.species];
             if(!u.reserved && (u.party==2 || u.party==3) && u.level>0)pools[u.species].push_back(&u);
             auto b=evaluate(art,u.species,0,{&u});
+            if(u.size==1 || u.size==2){
+                if(!b.moves.empty() && !b.gap())partyPool.push_back(b);
+                else{
+                    auto now=evaluate(art,u.species,0,{&u},true);
+                    if(!now.moves.empty())partyPool.push_back(std::move(now));
+                }
+            }
             if(b.moves.empty())continue;
             direct.push_back(std::move(b));
         }
@@ -238,6 +250,12 @@ private:
     void offer(RanchBuild b){
         if(b.moves.empty())return;
         b.score=b.strength+(mainPower[b.role()]?0:14)-std::min(30,b.gap())-b.levels;
+        if(b.depth() && std::all_of(b.stock.begin(),b.stock.end(),[](const auto& u){return u.size==1;})){
+            auto key=std::pair{b.target,b.depth()};
+            auto [it,added]=bredBest.try_emplace(key,int(partyPool.size()));
+            if(added)partyPool.push_back(b);
+            else if(partyPool[it->second].score<b.score)partyPool[it->second]=b;
+        }
         auto& list=lists[b.depth()+1];
         auto cmp=[](const auto& a,const auto& c){
             if(a.score!=c.score)return a.score>c.score;
@@ -253,7 +271,7 @@ private:
         list.insert(std::lower_bound(list.begin(),list.end(),b,cmp),std::move(b));
         if(list.size()>3)list.pop_back();
     }
-    RanchBuild evaluate(const Profiles& art,Species id,Species mid,std::initializer_list<const Individual*> stock){
+    RanchBuild evaluate(const Profiles& art,Species id,Species mid,std::initializer_list<const Individual*> stock,bool immediate=false){
         RanchBuild b;b.target=id;b.mid=mid;
         auto stats=art.profiles.find(id);
         if(stats==art.profiles.end())return {};
@@ -274,6 +292,7 @@ private:
             auto [entry,fresh]=nodeCache.try_emplace(name);
             auto& nodes=entry->second;
             if(fresh)for(const auto& node:tree->second.steps){
+                if(immediate && node.sp>sp+std::max(0,unit.unspentSp))continue;
                 auto a=art.abilities.find(node.effect);
                 if(a==art.abilities.end()){
                     if(node.effect.starts_with(L"最大HP+") || node.effect.starts_with(L"最大MP+") ||
@@ -298,7 +317,7 @@ private:
                 -(!bred && m.need && shortage>0?14:0);
         };
         std::stable_sort(options.begin(),options.end(),[&](auto x,auto y){return utility(*x)>utility(*y);});
-        auto core=std::find_if(options.begin(),options.end(),[](auto m){return m->role<3;});
+        auto core=std::find_if(options.begin(),options.end(),[&](auto m){return m->role<(immediate?5:3);});
         if(core==options.end())return {};
         b.moves.push_back(**core);b.sp=(*core)->need;b.strength=(*core)->value;
         for(auto option:options){

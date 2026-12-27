@@ -240,7 +240,7 @@ static void testShortBuilds(){
     BuildAdvisor a;
     book.autoSaveHash=48;book.liveRanch=true;
     auto addUnit=[&](Species id,uint32_t uid){
-        Individual u;u.synced=true;u.uid=uid;u.species=id;u.party=3;u.level=8;u.unspentSp=12;
+        Individual u;u.synced=true;u.uid=uid;u.species=id;u.party=3;u.size=1;u.level=8;u.unspentSp=12;
         u.skills={{art.innateSkill.at(id),0}};
         book.units.push_back(u);
     };
@@ -293,10 +293,66 @@ static void testShortBuilds(){
     }
     auto start=GetTickCount64();a.update(book,art,true);auto end=GetTickCount64();
     assert(a.current());
+    PartyPlanner large;large.sync(a,book,art);assert(large.plan().full());
+    std::cout<<"Full party search "<<GetTickCount64()-end<<"ms\n";
+    auto cached=GetTickCount64();
     for(int i=0;i<100;++i)a.update(book,art,true);
-    std::cout<<"1024 ranch units: refresh "<<end-start<<"ms, 100 cached reads "<<GetTickCount64()-end<<"ms\n";
+    std::cout<<"1024 ranch units: refresh "<<end-start<<"ms, 100 cached reads "<<GetTickCount64()-cached<<"ms\n";
+}
+static void testParties(){
+    Book b;Profiles a;BuildAdvisor adv;PartyPlanner p;
+    assert(b.load("data"));a.load("data");b.autoSaveHash=12;b.liveRanch=true;
+    auto add=[&](Species id,int size,int party,const wchar_t* tree,int sp){
+        Individual u;u.uid=uint32_t(b.units.size()+1);u.species=id;u.size=size;u.party=party;
+        u.synced=true;u.level=10;u.unspentSp=12;u.skills={{tree,sp}};
+        b.units.push_back(u);
+    };
+    auto sync=[&](){adv.update(b,a,false);p.sync(adv,b,a);};
+    auto check=[&](){
+        auto& team=p.plan();
+        std::set<uint32_t> ids;
+        int slots[2]{},steps=0;
+        for(int i=0;i<int(team.members.size());++i){
+            auto& m=team.members[i];steps+=m.depth();slots[i>=team.front]+=PartyPlanner::size(m);
+            for(auto& u:m.stock){
+                assert(ids.insert(u.uid).second);
+                if(m.depth())assert(!u.reserved && u.party!=1);
+                else assert(m.sp<=u.unspentSp);
+            }
+        }
+        assert(slots[0]<=4 && slots[1]<=4 && steps==team.steps && steps<=p.budget);
+    };
+    add(10003,2,1,L"史莱姆源力",10);
+    add(10003,2,3,L"史莱姆源力",3);
+    for(int i=0;i<3;++i)add(10027,1,3,L"妖精",0);
+    add(10027,0,3,L"妖精",0);
+    sync();check();assert(!p.plan().full());p.adopt();assert(!p.adopted);
+    add(10027,1,3,L"妖精",0);
+    sync();check();assert(p.plan().full() && p.plan().members.size()==6);
+    assert(PartyPlanner::treeMask(a,L"妖精",10)==3);
+    assert(PartyPlanner::treeMask(a,L"妖精",3)==1);
+    p.adopt();assert(p.viewing && p.adopted);
+    add(10159,1,3,L"风之心",0);sync();
+    assert(p.viewing && !p.changed && p.plan().members.size()==6);
+    b.units[0].skills[0].sp=20;sync();assert(p.changed);
+    p.viewing=false;sync();p.adopt();p.undo();assert(p.adopted);p.undo();assert(!p.adopted);
+    b.units.clear();
+    add(10027,1,1,L"妖精",10);add(10159,1,3,L"风之心",0);
+    add(10005,1,3,L"野兽之道",0);add(10202,1,3,L"滑溜溜",0);
+    add(10160,1,3,L"妖精",0);add(10046,1,3,L"干扰",0);
+    add(10003,1,2,L"史莱姆源力",3);add(10006,1,2,L"大力士",10);
+    add(10137,1,2,L"坚硬脑袋",10);add(10041,1,2,L"史莱姆源力",10);
+    add(10009,1,3,L"不死",0);add(10205,1,3,L"弱化者",0);
+    b.units[5].reserved=true;
+    for(int mode=0;mode<3;++mode)for(int cost=0;cost<3;++cost){
+        p.scene=mode;p.budget=cost;sync();check();assert(p.plan().full());
+        for(int i=0;i<int(p.plan().members.size());++i)assert(!p.nextAction(b,i).empty());
+    }
+    p.adopt();++b.autoSaveHash;sync();assert(!p.adopted);
+    b.waitingForSave=true;sync();assert(p.plan().members.empty());
 }
 int main(){
+    testParties();
     testShortBuilds();
     testRanchAdvice();
     testSkillAllocation();
