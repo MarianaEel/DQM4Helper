@@ -13,7 +13,7 @@ sealed partial class Journal : Form {
     static readonly Color Ink=Color.FromArgb(16,22,34), PanelInk=Color.FromArgb(29,39,56),
         Gold=Color.FromArgb(255,206,130),Soft=Color.FromArgb(184,188,206),Paper=Color.FromArgb(247,247,250);
     static string At(string path){return Path.Combine(Root,path);}
-    readonly Button play,book,check,clean,temporary,shortcut,cacheArt,install,displaySettings,farm;
+    readonly Button play,book,check,clean,temporary,shortcut,cacheArt,install,displaySettings,farm,explore;
     readonly Label status,summary,module;
     readonly CheckBox minimizeOnStart,closeToTray,followSteam;
     CheckBox Preference(string title,string flag,int x,int y,int width){
@@ -58,7 +58,7 @@ sealed partial class Journal : Form {
         module.Text=missing?"插件文件缺失":resident?"已安装游戏插件":"未安装游戏插件";
         module.ForeColor=NeedsSetup?Gold:Color.FromArgb(121,223,194);
         install.Text=missing?"修复插件":resident?"更新插件":"安装插件";
-        farm.Text=playing?"附近怪物":"我的牧场";
+        if(explore!=null)explore.Text=playing?"附近与探索":"小徽章探索";
         SetActions();
         Invalidate(true);
     }
@@ -169,7 +169,7 @@ sealed partial class Journal : Form {
     const uint OpenPageMessage=0x8000+41; // Controls::openPageMessage
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd,uint msg,IntPtr page,IntPtr unused);
     // Values match hud::Controls and --book.
-    enum Page { Ranch=2, Monsters, Skills, Wishes, Routes, Medals, Display }
+    enum Page { Explore=2, Monsters=3, Skills=4, Wishes=5, Routes=6, Medals=7, Display=8, Ranch=9, Party=10 }
     void OpenPage(Page page){
         if(!busy){Begin("Book",(int)page);return;}
         if(!Browsing)return;
@@ -214,12 +214,11 @@ sealed partial class Journal : Form {
         status.ForeColorChanged+=delegate{Invalidate(new Rectangle(24,570,15,22));};
         summary=Caption("",506,346,366,36,14,Soft,false);
         summary.TextAlign=ContentAlignment.MiddleRight;
-        book=ActionButton("怪物图鉴",26,395,133,141,"dex",delegate{OpenPage(Page.Monsters);});
-        ActionButton("技能图鉴",169,395,133,141,"skills",delegate{OpenPage(Page.Skills);});
-        ActionButton("愿望单",312,395,133,141,"wish",delegate{OpenPage(Page.Wishes);});
-        ActionButton("配种路线",455,395,133,141,"route",delegate{OpenPage(Page.Routes);});
-        farm=ActionButton("我的牧场",598,395,133,141,"farm",delegate{OpenPage(Page.Ranch);});
-        ActionButton("小徽章",741,395,133,141,"medal",delegate{OpenPage(Page.Medals);});
+        explore=ActionButton("小徽章探索",26,395,160,141,"medal",delegate{OpenPage(playing?Page.Explore:Page.Medals);});
+        farm=ActionButton("我的牧场",198,395,160,141,"farm",delegate{OpenPage(Page.Ranch);});
+        ActionButton("配队推荐",370,395,160,141,"party",delegate{OpenPage(Page.Party);});
+        book=ActionButton("图鉴大全",542,395,160,141,"dex",delegate{OpenPage(Page.Monsters);});
+        ActionButton("配种规划",714,395,160,141,"wish",delegate{OpenPage(Page.Wishes);});
         module=Caption("",738,563,134,36,14,Gold,true);
         module.TextAlign=ContentAlignment.MiddleRight;
         minimizeOnStart=Preference("启动时最小化到任务栏","start-minimized",51,117,246);

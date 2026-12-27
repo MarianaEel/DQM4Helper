@@ -628,8 +628,8 @@ int main(){
         render(L"build/medal-empty.png");
         press(233,355);assert(c.spotQuery.empty() && c.ids.size()==36);
         c.spotQuery=L"沉船";c.populate();
-        press(105,105);assert(c.tab==Controls::dex && c.ids.size()==580);
-        press(160,105);assert(c.tab==Controls::skills && c.skillIds.size()==318);
+        press(310,105);assert(c.tab==Controls::dex && c.ids.size()==580);
+        press(96,155);assert(c.tab==Controls::skills && c.skillIds.size()==318);
         c.skillQuery=L"混沌术士";c.populate();assert(c.skillIds.size()>=1);
         assert(c.art.talentOrder.at(c.skillIds.front())==L"混沌术士");
         c.skillQuery.clear();c.populate();
@@ -803,8 +803,8 @@ int main(){
         c.act(Controls::filter);renderButtons();assert(c.art.stepHits.empty() && c.art.hoverStep==-1);
         c.act(Controls::filter);
         c.skillQuery.clear();c.populate();
-        press(350,105);assert(c.tab==Controls::medals && c.ids.size()==10);
-        press(360,155);press(746,263);assert(c.filterOpen && c.spotView==2 && c.ids.size()==8);
+        press(60,105);press(380,155);assert(c.tab==Controls::medals && c.ids.size()==10);
+        press(260,155);press(746,263);assert(c.filterOpen && c.spotView==2 && c.ids.size()==8);
         render(L"build/medal-filter.png");
         press(572,355);assert(c.potsOnly);
         press(520,520);assert(c.spotView==0 && !c.potsOnly && c.spotQuery==L"沉船" && c.ids.size()==10);
@@ -1017,7 +1017,7 @@ int main(){
         render(L"build/routes.png");
         assert(c.book.nextAction.starts_with(L"亲代已齐"));
         {
-            c.act(Controls::nearby);press(302,155);
+            c.act(Controls::nearby);press(140,105);
             assert(c.inRanch());
             c.ranchQuery=L"#271";c.populate();
             assert(c.ids==std::vector<Species>{10271});
@@ -1035,7 +1035,7 @@ int main(){
             c.act(Controls::inspectRecipe,10029);c.act(Controls::chooseRecipe,1);c.act(Controls::detail);
             auto displayStock=std::make_shared<Snapshot>(*s);
             for(Species id:{10003u,10004u,10010u,10129u,10280u})displayStock->inventory[id]={Record::recruited,2};
-            c.frozen=displayStock;c.act(Controls::nearby);c.act(Controls::clearSearch);
+            c.frozen=displayStock;c.act(Controls::showRanch);c.act(Controls::clearSearch);
             assert(c.ids.size()==6);render(L"build/ranch.png");
             press(399,540);assert(c.page==1);c.frozen=s;
             press(389,154);assert(c.ranchView==Controls::showReserves && c.ids.size()==1);
@@ -1080,7 +1080,7 @@ int main(){
                 advisorSlime.skills={{L"史莱姆源力",5},{L"爆炸之心",1}};advisorSlime.unspentSp=2;
                 c.book.units.push_back(advisorSlime);
                 c.book.liveRanch=true;
-                press(351,155);assert(c.advisorOpen);
+                press(230,105);assert(c.advisorOpen);
                 render(L"build/ranch-advisor.png");
                 c.act(Controls::showAdvisor);
                 c.book.liveRanch=false;

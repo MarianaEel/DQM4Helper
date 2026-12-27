@@ -128,9 +128,9 @@ int controlTest(){
     };
     if(!press(ui.inc))return 12;
     if(ui.pins.counts[1]!=3)return 12;
-    click(225,107);if(!press(ui.dec))return 13;
+    click(398,105);if(!press(ui.dec))return 13;
     if(ui.tab!=ui.goals || ui.pins.counts[1]!=2)return 13;
-    click(414,106);click(384,169);click(378,392);
+    click(685,31);click(384,169);click(378,392);
     if(ui.tab!=ui.settings || ui.opts.mode!=2 || ui.opts.list)return 14;
     if(!press(ui.editTags) || !ui.editLabels)return 93;
     click(331,339); // 生命树之根
@@ -140,7 +140,7 @@ int controlTest(){
     SendMessageW(ui.hwnd,WM_KEYDOWN,VK_ESCAPE,0);
     if(ui.editLabels || !ui.opened() || !press(ui.nearby) || !press(ui.quickMode) || !ui.quickOpen)return 97;
     if(!press(ui.mode) || ui.quickOpen || ui.opts.mode!=0)return 98;
-    click(105,108);
+    click(315,105);
     if(ui.tab!=ui.dex || !IsWindowVisible(ui.search))return 16;
     SetWindowTextW(ui.search,L"史莱姆");
     if(ui.query!=L"史莱姆")return 17;
@@ -152,9 +152,9 @@ int controlTest(){
     if(ui.selected!=10029)return 22;
     if(!press(ui.chooseRecipe))return 23;
     if(!ui.book.chosen.contains(10029))return 23;
-    click(290,109);
+    click(398,105);click(380,155);
     if(ui.tab!=ui.routes || ui.book.lines.empty())return 21;
-    click(105,108);
+    click(315,105);
     SendMessageW(ui.hwnd,WM_KEYDOWN,VK_TAB,0);
     if(ui.tab!=ui.skills || !IsWindowVisible(ui.search))return 18;
     if(!press(ui.filter) || !ui.filterOpen || !press(ui.setSkillSource+4) || ui.skillIds.size()!=7)return 33;
@@ -242,7 +242,7 @@ int controlTest(){
     if(ui.estimates[ui.book.preference].missing!=ui.book.plan.unmet)return 104;
     SendMessageW(ui.hwnd,WM_KEYDOWN,VK_ESCAPE,0);
     if(ui.preferenceOpen || !ui.opened() || !press(ui.prefer) || !press(ui.setPreference+2) || ui.book.preference!=2)return 69;
-    click(350,106);click(389,203);
+    click(60,105);click(380,155);click(389,203);
     if(ui.tab!=ui.medals || ui.tracked!=1)return 24;
     click(777,32);
     if(ui.opened())return 15;
@@ -271,7 +271,7 @@ int controlTest(){
             sampleUnit.uid=99+n;ui.book.units.push_back(sampleUnit);
         }
         if(!press(ui.partyToggle) || !ui.partyView || !press(ui.partyCost) || !press(ui.partyScene) ||
-           !press(ui.partyRow) || ui.squad.row<0 || !press(ui.partyBack))return 104;
+           !press(ui.partyRow) || ui.squad.row<0)return 104;
         if(!press(ui.huntParty) || !press(ui.huntList) || !ui.showHunt || !press(ui.huntList) || !press(ui.huntParty))return 107;
         if(!press(ui.partyAdopt) || !ui.squad.adopted || !press(ui.partySteps) || !ui.squad.checklist ||
            !press(ui.partyUndo) || ui.squad.adopted || !press(ui.advisorSingle) || ui.partyView)return 105;
@@ -369,10 +369,11 @@ int offlineBook(int page,bool party){
         ui.frozen=loadStock(dir,ui);
         ui.book.dirty=true;
     };
-    ui.tab=page;
+    ui.tab=(page==ui.openRanchPage || page==ui.openPartyPage)?ui.nearby:page;
     ui.show(GetDesktopWindow(),loadStock(dir,ui));ui.game=nullptr;
-    if(party){ui.act(ui.showAdvisor);ui.act(ui.partyToggle);}
-    if(page==ui.dex || page==ui.skills || page==ui.medals)SetFocus(ui.search);
+    if(party || page==ui.openPartyPage)ui.openPage(ui.openPartyPage);
+    else if(page==ui.openRanchPage)ui.openPage(ui.openRanchPage);
+    if(ui.searchable())SetFocus(ui.search);
     MSG msg{};
     while(ui.opened() && GetMessageW(&msg,nullptr,0,0)>0){
         if(msg.message==WM_SYSKEYDOWN && msg.wParam==VK_F10){ui.dismiss();break;}
@@ -477,7 +478,8 @@ int run(bool test,DWORD pid){
         }
         if(ui.requestedTab){
             int target=ui.requestedTab;ui.requestedTab=0;
-            layer.clear();ui.tab=target;
+            layer.clear();
+            ui.tab=(target==ui.openRanchPage || target==ui.openPartyPage)?ui.nearby:target;
             ui.show(h?h:GetDesktopWindow(),active?s:nullptr);ui.game=h;
             ui.openPage(target);
         }
@@ -647,8 +649,10 @@ int wmain(int argc,wchar_t** argv){
     DWORD pid=argc==3 && std::wstring_view(argv[1])==L"--attach"?wcstoul(argv[2],nullptr,10):0;
     bool party=argc==2 && std::wstring_view(argv[1])==L"--party";
     bool offline=party || (argc>=2 && argc<=3 && std::wstring_view(argv[1])==L"--book");
-    int page=party?hud::Controls::nearby:offline && argc==3?_wtoi(argv[2]):hud::Controls::dex;
-    if(offline && (page<hud::Controls::nearby || page>hud::Controls::settings))return 1;
+    int page=party?hud::Controls::openPartyPage:offline && argc==3?_wtoi(argv[2]):hud::Controls::dex;
+    bool validPage=(page>=hud::Controls::nearby && page<=hud::Controls::settings) ||
+                   page==hud::Controls::openRanchPage || page==hud::Controls::openPartyPage;
+    if(offline && !validPage)return 1;
     if(argc>1 && !test && !controls && !pid && !offline)return 1;
     wire::Handle instance((test || controls)?nullptr:CreateMutexW(nullptr,FALSE,L"Local\\DQM4.Companion.UI"));
     if(instance.h && GetLastError()==ERROR_ALREADY_EXISTS){

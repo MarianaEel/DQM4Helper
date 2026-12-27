@@ -178,7 +178,7 @@ sealed partial class Journal {
         public bool navigation {get{return index>=0;}}
         public bool system {get{return id=="min" || id=="close";}}
         bool hot,down;
-        static readonly string[] cards={"dex","route","wish","farm","medal","skills"};
+        static readonly string[] cards={"dex","route","wish","farm","medal","party"};
         static readonly string[] portraits={"3.png","29.png","7.png","10.png","",""};
         static readonly int[] hues={0x62BDFF,0xB29BFF,0xFF93B4,0x71DBB4,0xFFCF68,0x62E0DF};
         public Tile(Journal window,string key){
