@@ -236,12 +236,15 @@ sealed partial class Journal : Form {
         SetPage(initial=="--preview-mod");
         RefreshHome();
         if(NeedsSetup)status.Text=missing?"请退出游戏，在首页点「修复游戏插件」。":"离线查图鉴无需安装插件。临时启动会在游戏退出后自动清理插件。";
-        tray.Icon=Icon;tray.Text="原野手记";tray.DoubleClick+=delegate{Restore();};
+        tray.Icon=Icon;tray.Text="原野手记";
+        tray.DoubleClick+=delegate{Restore();};
+        tray.MouseClick+=delegate(object sender,MouseEventArgs e){if(e.Button==MouseButtons.Left)Restore();};
         var menu=new ContextMenuStrip();
         menu.Items.Add("打开原野手记",null,delegate{Restore();});
         var exit=menu.Items.Add("退出手记",null,delegate{quit=true;Close();});
         menu.Opening+=delegate{exit.Enabled=!busy && !updatingApp;};
         tray.ContextMenuStrip=menu;
+        tray.Visible=!initial.StartsWith("--preview");
         poll.Interval=300;poll.Tick+=delegate{TickHome();};poll.Start();
         FormClosing+=delegate(object sender,FormClosingEventArgs e){
             if(updatingApp && !quit && e.CloseReason==CloseReason.UserClosing){e.Cancel=true;return;}
@@ -267,7 +270,6 @@ sealed partial class Journal : Form {
     }
     void Restore(){
         Show();WindowState=FormWindowState.Normal;Activate();
-        if(!busy)tray.Visible=false;
     }
     void MakeShortcut(){
         try {
@@ -352,7 +354,7 @@ sealed partial class Journal : Form {
     void End(string last,string error){
         busy=false;playing=false;canCancel=false;
         bool keepHidden=!Visible && closeToTray.Checked;
-        tray.Visible=keepHidden;tray.Text="原野手记";
+        tray.Text="原野手记";
         RefreshHome();
         if(error!=null){quick=false;Problem(error);return;}
         if(quick && (last=="finished" || mode=="Book")){Close();return;}
