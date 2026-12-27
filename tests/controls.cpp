@@ -54,6 +54,10 @@ static void testSkillAllocation(){
     book.units={unit,second};goals={};goals.skills={L"烈焰"};refresh();
     const auto& route=book.skillRoutes.at(L"烈焰");
     assert(route.steps.size()==1 && route.sources.at(L"炎").picks.front().sp==60);
+    auto costs=book.acquisitionCosts(stock,ctx);
+    assert(costs.at(L"炎").steps==0 && costs.at(L"炎").missing==0);
+    assert(costs.at(L"烈焰").steps==1 && costs.at(L"烈焰").missing==0);
+    assert(costs.at(L"火").missing==1 && costs.at(L"水").missing==1);
     assert(!route.sources.contains(L"火") && book.skillSources.empty());
     assert(std::any_of(book.lines.begin(),book.lines.end(),[](auto& l){return l.find(L"85 SP")!=std::wstring::npos;}));
     goals.skills={L"火"};refresh();
@@ -62,6 +66,17 @@ static void testSkillAllocation(){
     stock.inventory[1].owned=0;stock.inventory[2].owned=1;
     goals.counts[2]=1;goals.monsterSkills[2]={L"火",L"水"};refresh();
     assert(source(L"火").onTarget==1 && source(L"水").onTarget==1 && book.skillSources.empty());
+    assert(book.training.size()==1 && book.training.front().complete());
+    second.species=2;second.party=1;second.reserved=false;
+    unit.skills={{L"水",20}};book.units={unit,second};
+    stock.inventory[2].owned=2;refresh();
+    assert(!book.training.front().complete() && book.training.front().skill==L"水");
+    unit.skills.push_back({L"火",10});book.units={unit,second};book.dirty=true;refresh();
+    assert(book.training.front().complete() && book.plan.used.at(2)==2);
+    assert(!source(L"火").missing && !source(L"水").missing);
+    book.activeSlot=0;book.dirty=true;refresh();
+    assert(!book.training.front().complete() && !source(L"水").onTarget);
+    book.activeSlot=1;
     stock.inventory[2].owned=0;refresh();
     assert(!source(L"火").onTarget && source(L"火").missing==1);
     goals={};goals.skills={L"炎",L"烈焰"};ctx.talents.at(L"火").owners={1,4};refresh();
@@ -75,6 +90,21 @@ static void testSkillAllocation(){
     assert(source(L"火").pending()==1 && source(L"水").missing==1);
     book.priority=3;refresh();
     assert(source(L"水").pending()==1 && source(L"火").missing==1);
+    book.priority=0;goals={};goals.counts[2]=1;
+    book.entries[2].recipes={recipe};book.entries[2].locations={L"原野"};refresh();
+    auto lines=book.lines;
+    auto choices=book.compareRoutes(stock,goals,&ctx);
+    assert(choices[0].breed==1 && choices[0].missing==0);
+    assert(choices[3].breed==0 && choices[3].missing==1 && book.lines==lines && book.preference==0);
+    book.chosen[2]=0;
+    for(const auto& option:book.compareRoutes(stock,goals,&ctx))assert(option.breed==1 && option.missing==0);
+    assert(book.chosen.at(2)==0);
+    stock.inventory[1].owned=std::nullopt;
+    auto check=book.compareRoutes(stock,goals,&ctx);
+    assert(check[0].check==1 && check[0].missing==1);
+    goals.counts[2]=81;refresh();
+    assert(book.plan.limited && book.plan.steps.size()==80);
+    std::cout<<"Comparison isolation, locked recipes, unknown stock and per-individual training OK\n";
     std::cout<<"Shared parent and skill allocation, UID, protection, duplicate bindings, SP and replan OK\n";
 }
 int main(){
@@ -423,6 +453,19 @@ int main(){
             assert(std::is_sorted(c.skillIds.begin()+1,c.skillIds.end()));
             c.act(Controls::searchSkillOwners);c.act(Controls::back);
             assert(c.skillSort==Controls::ranchFirst && c.previewSkill==first);
+            auto priorIds=c.skillIds;
+            press(385,155);press(526,416);
+            assert(c.skillSort==Controls::acquisition && c.skillCosts.size()==318 && c.skillQuery==L"全体回血");
+            assert(std::is_permutation(priorIds.begin(),priorIds.end(),c.skillIds.begin(),c.skillIds.end()));
+            assert(std::is_sorted(c.skillIds.begin(),c.skillIds.end(),[&](int a,int b){
+                return c.skillCosts.at(c.art.talentOrder[a]).rank()<c.skillCosts.at(c.art.talentOrder[b]).rank();
+            }));
+            assert(c.skillCosts.at(L"全体恢复").pending==1 && c.skillCosts.at(L"全体恢复").missing==0);
+            assert(c.skillCosts.at(L"奇迹防护ＳＰ").reward && c.skillCosts.at(L"水之防护").random);
+            render(L"build/skill-acquisition.png");
+            c.book.reserves[10129]=1;c.book.dirty=true;c.populate();
+            assert(c.skillCosts.at(L"全体恢复").missing==1);
+            c.book.reserves.erase(10129);c.book.dirty=true;c.populate();
             c.act(Controls::setSort+Controls::recommended);
             c.act(Controls::clearFilter);
             c.skillQuery=L"和心";c.populate();assert(c.art.talentOrder[c.skillIds.front()]==L"和心");
@@ -899,6 +942,9 @@ int main(){
         c.act(Controls::prioritize,10294);
         assert(c.book.lines.front().starts_with(L"优先") && c.book.plan.used[10004]==1);
         c.act(Controls::prefer);assert(c.preferenceOpen && c.book.preference==0);
+        assert(c.estimates[0].breed==int(c.book.plan.steps.size()) && c.estimates[0].missing==c.book.plan.unmet);
+        auto beforeCompare=c.book.revision;
+        c.populate();assert(c.estimateRevision==beforeCompare && c.book.revision==beforeCompare);
         render(L"build/route-preference.png");
         press(538,279);assert(!c.preferenceOpen && c.book.preference==1);
         Snapshot sample{};
@@ -1058,6 +1104,26 @@ int main(){
             assert(c.book.skillRoutes.at(L"攻击力提升４").steps.size()==2);
             assert(c.book.skillRoutes.at(L"攻击力提升４").nextTraining.find(L"还差 60 SP")!=std::wstring::npos);
             render(L"build/route-allocation.png");
+            c.pins.counts={{10004,1},{10008,1},{10029,2}};
+            c.pins.monsterSkills[10004]={L"攻击力提升２",L"全体恢复"};
+            stocked->inventory[10029]={Record::recruited,2};
+            c.book.preference=0;c.book.priority=0;c.book.dirty=true;c.populate();
+            c.act(Controls::showTraining);
+            assert(c.trainingOpen && c.book.training.size()==4);
+            render(L"build/training-progress.png");
+            auto nextSkill=std::find_if(c.book.training.begin(),c.book.training.end(),[](const auto& r){return r.target==10004;});
+            assert(nextSkill!=c.book.training.end() && nextSkill->skill==L"全体恢复" && !nextSkill->complete());
+            press(766,188+81*int(nextSkill-c.book.training.begin()));
+            assert(!c.trainingOpen && c.routeFocusOnly && c.routeSkillIdx>=0 && !c.routeRowMap.empty());
+            assert(c.pins.allWantedSkills().at(c.routeSkillIdx)==L"全体恢复");
+            for(auto idx:c.routeRowMap)assert(c.book.lineGroup[idx]==L"S:全体恢复");
+            c.pins.counts[10005]=1;c.act(Controls::showTraining);c.act(Controls::trainingNext);
+            render(L"build/training-next.png");assert(c.trainingPage==1);
+            c.act(Controls::trainingPrev);assert(c.trainingPage==0);
+            c.act(Controls::showTraining);assert(!c.trainingOpen);
+            c.act(Controls::prefer);assert(c.preferenceOpen);
+            render(L"build/route-comparison.png");
+            c.act(Controls::prefer);assert(!c.preferenceOpen && c.book.preference==0);
             std::filesystem::remove(root/L"skills.txt");
             std::cout<<"Skill wishlist, monster builds, skill routes, focus filter and drill-down OK\n";
         }

@@ -2,6 +2,7 @@
 #include "allocation.hpp"
 #include "../include/dqm4/catalog.hpp"
 #include <functional>
+#include <array>
 #include <set>
 #include <tuple>
 namespace hud {
@@ -25,6 +26,7 @@ struct Plan {
     std::vector<Step> actions;
     std::map<std::string,int> families;
     int unmet=0;
+    bool limited=false;
     int cost=0;
 };
 struct SkillNode {
@@ -50,6 +52,8 @@ struct Book : RanchProfile {
     std::map<std::string,Species> byName;
     std::map<Species,Species> aliases;
     Plan plan;
+    std::vector<TrainingRow> training;
+    uint64_t revision=0;
     ParentStock parentAllocations;
     std::map<std::wstring,SkillRoute> skillRoutes;
     std::map<Species,int> previousCounts;
@@ -325,17 +329,17 @@ struct Book : RanchProfile {
         if(n.inputs.empty())++leaves[key];
         else for(const auto& sub:chosenInputs(n))countSources(sk,sub,leaves,depth+1);
     }
-    int planningKeep(Species id)const{
+    int planningKeep(Species id,int additional=0)const{
         int locked=0;
         if(hasProfile())for(const auto& u:units)
-            if(u.species==id && SkillPool::protectedUnit(u))++locked;
-        return std::max(locked,reserves.contains(id)?reserves.at(id):0);
+            if(u.species==id && TargetRoster::protectedUnit(u))++locked;
+        return std::max(locked+additional,reserves.contains(id)?reserves.at(id):0);
     }
     int sourceStock(const SkillNode& node,const Snapshot& s)const{
         std::map<Species,int> known,confirmed;
         if(hasProfile() && !waitingForSave)for(const auto& u:units){
             ++known[u.species];
-            if(!SkillPool::protectedUnit(u) && u.hasSkill(node.name))++confirmed[u.species];
+            if(!TargetRoster::protectedUnit(u) && u.hasSkill(node.name))++confirmed[u.species];
         }
         if(node.kind!=SkillNode::random)for(auto id:node.owners)
             confirmed[id]+=std::max(0,s.lookup(id).owned.value_or(0)-known[id]);
@@ -386,7 +390,9 @@ struct Book : RanchProfile {
         auto& row=route.sources[key];
         if(!depth){
             route.requested+=count;
-            int kept=std::min(count,pool.onTarget[goal][key]);
+            int kept=0;
+            if(auto it=pool.roster.bySpecies.find(goal);it!=pool.roster.bySpecies.end() && it->second.learned.contains(key))
+                kept=std::min(count,it->second.learned.at(key));
             row.onTarget+=kept;
             count-=kept;
         }
@@ -404,8 +410,8 @@ struct Book : RanchProfile {
         row.expanded+=count;
     }
     void appendSkills(const Snapshot& s,const field::Pins& pins,const SkillContext& sk,
-                      const field::Needs& order,const std::vector<std::wstring>& wanted){
-        SkillPool pool(*this,s,pins,plan.used,parentAllocations);
+                      const field::Needs& order,const std::vector<std::wstring>& wanted,const TargetRoster& roster){
+        SkillPool pool(*this,s,roster,plan.used,parentAllocations);
         for(auto [id,n]:order)if(pins.monsterSkills.contains(id))
             for(const auto& key:pins.monsterSkills.at(id))
                 allocateSkill(sk,pool,id,skillRoutes[key],key,n);
@@ -486,6 +492,113 @@ struct Book : RanchProfile {
                 nextAction=route.nextTraining.empty()?L"技能 · "+key:route.nextTraining;
         }
     }
+    // Rank a single requested skill in isolation. Each alternative starts with the
+    // same stock, but repeated prerequisites inside it consume distinct copies.
+    struct Acquisition {
+        int missing=0,noField=0,steps=0,pending=0;
+        bool random=false,reward=false;
+        auto rank()const{return std::tuple{missing,noField,steps,pending};}
+        std::wstring note()const{
+            if(!missing && !pending && !steps)return L"已确认掌握";
+            std::wstring result=missing?L"缺 "+std::to_wstring(missing)+L" 份":
+                pending?std::wstring(L"有来源怪"):std::wstring(L"素材已确认");
+            if(missing){
+                if(random)result+=L"  ·  含随机技能";
+                else if(reward)result+=L"  ·  含奖励技能";
+                else if(noField==missing)result+=L"  ·  暂无原野地点";
+                else result+=L"  ·  原野线索 "+std::to_wstring(missing-noField)+L" 份";
+            }
+            if(pending)result+=L"  ·  待核技能 "+std::to_wstring(pending)+L" 份";
+            if(steps)result+=L"  ·  合成 "+std::to_wstring(steps)+L" 步";
+            return result;
+        }
+    };
+    std::map<std::wstring,Acquisition> acquisitionCosts(const Snapshot& s,const SkillContext& sk)const{
+        Book trial=*this;
+        trial.skillChoices.clear();
+        for(const auto& [key,node]:sk.talents)trial.choosePair(node,sk,s);
+        std::map<Species,int> held;
+        for(const auto& [id,row]:s.inventory)if(row.owned.value_or(0)>0)held[id]=planningKeep(id);
+        TargetRoster roster(*this,s,{});
+        const SkillPool stock(*this,s,roster,held,{});
+        std::map<std::wstring,Acquisition> costs;
+        for(const auto& [key,node]:sk.talents){
+            SkillPool pool=stock;
+            SkillRoute route;
+            trial.allocateSkill(sk,pool,0,route,key,1);
+            auto& cost=costs[key];
+            for(const auto& [nameKey,row]:route.sources){
+                cost.pending+=row.pending();
+                cost.steps+=row.expanded;
+                if(!row.missing)continue;
+                cost.missing+=row.missing;
+                const auto& source=sk.talents.at(nameKey);
+                cost.random|=source.kind==SkillNode::random;
+                cost.reward|=source.kind==SkillNode::reward;
+                if(source.kind==SkillNode::random || std::none_of(source.owners.begin(),source.owners.end(),
+                    [&](Species id){return entries.contains(id) && !entries.at(id).locations.empty();}))
+                    cost.noField+=row.missing;
+            }
+        }
+        return costs;
+    }
+    RouteEstimate estimate(const Snapshot& s)const{
+        RouteEstimate result;
+        result.breed=int(plan.steps.size());
+        result.missing=plan.unmet;
+        result.limited=plan.limited;
+        for(auto [id,n]:plan.missing){
+            if(!s.lookup(id).owned)result.check+=n;
+            if(result.example.empty())result.example=L"缺 "+name(id)+L" ×"+std::to_wstring(n);
+        }
+        if(result.example.empty() && !plan.families.empty()){
+            auto [type,n]=*plan.families.begin();
+            result.example=L"缺 "+family(type)+L" ×"+std::to_wstring(n);
+        }
+        for(const auto& [key,route]:skillRoutes)for(const auto& [leaf,row]:route.sources){
+            result.skills+=row.missing;
+            result.check+=row.pending();
+            if(row.missing && result.example.empty())result.example=L"缺 "+leaf+L" ×"+std::to_wstring(row.missing);
+        }
+        if(result.example.empty() && !plan.actions.empty())result.example=L"先配 "+name(plan.actions.front().result);
+        if(result.example.empty())result.example=nextAction.empty()?L"没有材料缺口":nextAction;
+        return result;
+    }
+    // Use a single private copy. Preview calculations must not change the active plan,
+    // pinned recipes, field hints, or the saved preference.
+    std::array<RouteEstimate,4> compareRoutes(const Snapshot& s,const field::Pins& pins,const SkillContext* sk)const{
+        std::array<RouteEstimate,4> result;
+        Book trial=*this;
+        for(int mode=0;mode<4;++mode){
+            trial.preference=mode;
+            trial.dirty=true;
+            trial.refresh(s,pins,sk);
+            result[mode]=trial.estimate(s);
+        }
+        return result;
+    }
+    void appendSkillProgress(const field::Pins& pins){
+        for(const auto& key:pins.skills){
+            if(!skillRoutes.contains(key))continue;
+            const auto& route=skillRoutes.at(key);
+            // A tracked loadout skill already belongs to its monster's progress row.
+            if(std::any_of(pins.counts.begin(),pins.counts.end(),[&](auto p){return pins.hasMonsterSkill(p.first,key);}))continue;
+            TrainingRow row;
+            row.title=key;row.skill=key;
+            if(route.sources.contains(key) && route.sources.at(key).confirmed()){
+                row.done=1;
+                row.detail=L"已确认掌握  ·  #"+std::to_wstring(route.sources.at(key).picks.front().uid);
+            }else{
+                row.detail=route.nextTraining.empty()?route.summary():route.nextTraining;
+                if(route.sources.empty())row.detail=L"暂无来源记录";
+                else if(route.nextTraining.empty() && !route.steps.empty())row.detail=L"下一步  "+route.steps.front()+L"  ·  "+row.detail;
+                for(const auto& [leaf,supply]:route.sources)if(supply.missing){
+                    row.detail=L"还缺 "+leaf+L" ×"+std::to_wstring(supply.missing);break;
+                }
+            }
+            training.push_back(std::move(row));
+        }
+    }
     void refresh(const Snapshot& s,const field::Pins& pins,const SkillContext* sk=nullptr){
         auto wantedSkills=pins.allWantedSkills();
         if(!dirty){
@@ -497,6 +610,7 @@ struct Book : RanchProfile {
             if(!dirty)return;
         }
         previous.clear();for(auto& [id,row]:s.inventory)previous[id]=row.owned.value_or(-1);
+        ++revision;training.clear();
         previousSkills=wantedSkills;
         previousCounts=pins.counts;previousBindings=pins.monsterSkills;
         previousPriority=priority;previousContext=sk;
@@ -539,14 +653,16 @@ struct Book : RanchProfile {
             if(a.first==priority || b.first==priority)return a.first==priority && b.first!=priority;
             return a.second-s.lookup(a.first).owned.value_or(0)<b.second-s.lookup(b.first).owned.value_or(0);
         });
+        TargetRoster roster(*this,s,pins);
         for(auto [id,n]:order)plan.used[id]=std::min(n,s.lookup(id).owned.value_or(0));
         // A protected copy can fulfil a collection goal. Block it only once, before
         // solving any goal, so exact parents and family picks share the same limit.
         std::set<Species> protectedSpecies;
         for(auto [id,n]:reserves)if(n>0)protectedSpecies.insert(id);
-        if(hasProfile())for(const auto& u:units)if(SkillPool::protectedUnit(u))protectedSpecies.insert(u.species);
+        if(hasProfile())for(const auto& u:units)if(TargetRoster::protectedUnit(u))protectedSpecies.insert(u.species);
         for(auto id:protectedSpecies){
-            int held=std::min(planningKeep(id),s.lookup(id).owned.value_or(0));
+            int other=roster.bySpecies.contains(id)?roster.bySpecies.at(id).unlocked:0;
+            int held=std::min(planningKeep(id,other),s.lookup(id).owned.value_or(0));
             if(held>0)plan.used[id]=std::max(plan.used[id],held);
         }
         int remaining=80;
@@ -554,8 +670,21 @@ struct Book : RanchProfile {
             std::wstring mgroup=L"M:"+std::to_wstring(id);
             int count=n-std::min(n,s.lookup(id).owned.value_or(0));
             auto label=entries.contains(id)?name(id):pins.labels.contains(id)?wide(pins.labels.at(id)):name(id);
+            const auto& status=roster.bySpecies[id];
+            bool loadout=pins.monsterSkills.contains(id) && !pins.monsterSkills.at(id).empty();
+            auto& row=training.emplace_back();
+            row.target=id;row.title=label;row.total=n;row.unknown=!s.lookup(id).owned;
+            row.done=loadout?status.complete:n-count;
+            if(row.unknown)row.detail=L"数量未知，请核对牧场";
+            else if(row.complete())row.detail=loadout?L"每只目标都已掌握指定技能":L"已达到目标数量";
+            else if(count)row.detail=L"还需 "+std::to_wstring(count)+L" 只";
+            else if(status.nextUid){
+                row.skill=status.nextSkill;
+                row.detail=L"#"+std::to_wstring(status.nextUid)+L"  ·  待学习或核对「"+status.nextSkill+L"」";
+            }else row.detail=L"已有 "+std::to_wstring(n)+L" 只，请核对个体技能";
             if(!count){
-                pushLine((pins.monsterSkills.contains(id)?L"数量已够   ":L"已达标   ")+label,mgroup);
+                if(loadout)tips[lines.size()]=row.detail;
+                pushLine((row.complete()?L"已达标   ":L"数量已够   ")+label,mgroup);
                 continue;
             }
             if(entries.contains(id))links[lines.size()]=id;
@@ -572,7 +701,7 @@ struct Book : RanchProfile {
             auto oldFamilies=plan.families;
             const auto start=lines.size();
             for(int i=0;i<count;++i){
-                if(remaining--<=0){pushLine(L"本次只展开前 80 只",mgroup);break;}
+                if(remaining--<=0){plan.limited=true;pushLine(L"本次只展开前 80 只",mgroup);break;}
                 budget=350;std::set<Species> path;
                 solve(id,s,plan,path,0);
             }
@@ -620,10 +749,16 @@ struct Book : RanchProfile {
                     tips[lines.size()]=L"固有技能  "+synergyNotes.at(a.result);
                 pushLine((a.stocked?L"亲代已齐  ":L"配种  ")+std::to_wstring(i-first+1)+L".  "+plan.steps[i],mgroup);
             }
-            if(nextAction.empty() && lines.size()>start)
-                nextAction=candidate.empty()?lines[start]:candidate;
+            if(lines.size()>start){
+                const auto& next=candidate.empty()?lines[start]:candidate;
+                if(!row.unknown)row.detail=next;
+                if(nextAction.empty())nextAction=next;
+            }
         }
-        if(sk && !wantedSkills.empty())appendSkills(s,pins,*sk,order,wantedSkills);
+        if(sk && !wantedSkills.empty()){
+            appendSkills(s,pins,*sk,order,wantedSkills,roster);
+            appendSkillProgress(pins);
+        }
         for(auto [x,num]:plan.missing){
             int desired=plan.used[x]+num;
             if(pins.counts.contains(x))desired-=pins.counts.at(x);

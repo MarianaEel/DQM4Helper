@@ -20,7 +20,8 @@ struct JournalPage {
           profileMenu=260,setProfile=261,monsterUnits=266,unitAdd=267,unitRemove=268,unitPrev=269,unitNext=270,
           unitReserve=271,unitParty=272,unitSize=273,unitLevelMore=274,unitLevelLess=275,unitPlusMore=276,unitPlusLess=277,
           unitAddInnate=278,unitPickSkill=279,unitFinishSkill=280,unitSkillSpLess=281,unitSkillSpMore=282,unitSkillRemove=283,
-          editTags=300,editTag,tagFormat,tagSize,tagOpacity,restoreTag,limitTags,mergeTags,rankTags,peekKey,quickMode};
+          editTags=300,editTag,tagFormat,tagSize,tagOpacity,restoreTag,limitTags,mergeTags,rankTags,peekKey,quickMode,
+          showTraining=320,trainingPrev,trainingNext,openTrainingRow};
     static_assert(setSkillSource+5<=setSkillState && setSkillState+3<=setSpotSource);
     int tab=nearby,page=0;
     Species selected=0,previewId=0,infoId=0,bindMonster=0;
@@ -28,8 +29,8 @@ struct JournalPage {
     int infoMode=attributes,infoPage=0;
     std::wstring query,skillQuery,ranchQuery;
     int ranchView=showField;
-    static constexpr int recommended=0,ranchFirst=1,leastSP=2,leastMP=3,catalogOrder=4;
-    static constexpr const wchar_t* skillOrders[]={L"智能推荐",L"牧场优先",L"最低 SP",L"最低 MP",L"图鉴顺序"};
+    static constexpr int recommended=0,ranchFirst=1,leastSP=2,leastMP=3,catalogOrder=4,acquisition=5;
+    static constexpr const wchar_t* skillOrders[]={L"智能推荐",L"牧场优先",L"最低 SP",L"最低 MP",L"图鉴顺序",L"获取难度"};
     static constexpr const wchar_t* dexOrders[]={L"图鉴顺序",L"HP 上限",L"MP 上限",L"攻击上限",L"防御上限",L"速度上限",L"智慧上限",L"牧场优先"};
     static constexpr int dexRanch=7;
     static_assert(setSort+std::size(dexOrders)<=clearFilter && setSort+std::size(skillOrders)<=clearFilter);
@@ -55,6 +56,10 @@ struct Controls : JournalPage {
     std::optional<WishEdit> lastWish;
     std::wstring replacement;
     bool preferenceOpen=false,profileOpen=false,wishSaveError=false;
+    bool trainingOpen=false;
+    int trainingPage=0;
+    uint64_t estimateRevision=0;
+    std::array<RouteEstimate,4> estimates;
     std::function<void(int)> onProfileChanged;
     static constexpr const wchar_t* prefs[]={L"均衡",L"少配种",L"少招募",L"优先驯服"};
     Options opts;
@@ -192,6 +197,8 @@ struct Controls : JournalPage {
         }
     };
     std::vector<SkillMatch> skillMatches;
+    uint64_t costRevision=0;
+    std::map<std::wstring,Book::Acquisition> skillCosts;
     // Keep ordinary skill/recipe keywords separate from conditions on a single learned move.
     struct SkillSearch {
         std::vector<std::wstring> targets,tags,words;
@@ -446,7 +453,7 @@ struct Controls : JournalPage {
     std::map<Species,std::string> names;
     float zoom=1;
     bool opened() const { return hwnd && IsWindowVisible(hwnd) && !IsIconic(hwnd); }
-    bool choosingOption()const{return quickOpen || filterOpen || sortOpen || preferenceOpen || profileOpen || !replacement.empty();}
+    bool choosingOption()const{return quickOpen || filterOpen || sortOpen || trainingOpen || preferenceOpen || profileOpen || !replacement.empty();}
     bool canUndoWish()const{
         return lastWish && !choosingOption() && (tab==goals ||
                (lastWish->fromTab==tab && lastWish->fromBuild==bindMonster && !bindUnit));
@@ -461,6 +468,10 @@ struct Controls : JournalPage {
         Snapshot empty{};
         const auto& snap=frozen?*frozen:empty;
         book.refresh(snap,pins,&art.skillCtx);
+        if(preferenceOpen && estimateRevision!=book.revision){
+            estimates=book.compareRoutes(snap,pins,&art.skillCtx);
+            estimateRevision=book.revision;
+        }
         if(search){
             if(searchable() && searchTab!=tab){
                 restoringQuery=true;searchTab=tab;
@@ -506,6 +517,10 @@ struct Controls : JournalPage {
             auto normalized=skillSearchText(skillQuery);
             const SkillSearch terms(normalized,art);
             const bool recommendMoves=skillSort==recommended && (skillEffect || skillScope || terms.byMove());
+            if(skillSort==acquisition && costRevision!=book.revision){
+                skillCosts=book.acquisitionCosts(snap,art.skillCtx);
+                costRevision=book.revision;
+            }
             skillMatches.assign(art.talentOrder.size(),SkillMatch{});
             for(int i=0;i<int(art.talentOrder.size());++i){
                 const auto& tn=art.talentOrder[i];
@@ -539,6 +554,8 @@ struct Controls : JournalPage {
                 std::stable_sort(skillIds.begin(),skillIds.end(),[&](int i,int j){
                     const auto& a=skillMatches[i];
                     const auto& b=skillMatches[j];
+                    if(skillSort==acquisition)
+                        return skillCosts.at(art.talentOrder[i]).rank()<skillCosts.at(art.talentOrder[j]).rank();
                     if(skillSort==leastSP)return std::tie(a.sp,a.mp)<std::tie(b.sp,b.mp);
                     if(skillSort==leastMP)return std::tie(a.mp,a.passive,a.sp)<std::tie(b.mp,b.passive,b.sp);
                     if(skillSort==ranchFirst){
@@ -654,7 +671,7 @@ struct Controls : JournalPage {
     }
     void show(HWND owner,std::shared_ptr<const Snapshot> snapshot){
         cursor=-1;
-        preferenceOpen=false;profileOpen=false;quickOpen=false;editLabels=false;replacement.clear();lastWish.reset();
+        trainingOpen=false;preferenceOpen=false;profileOpen=false;quickOpen=false;editLabels=false;replacement.clear();lastWish.reset();
         selected=0;history.clear();bindMonster=0;bindUnit=0;selectedUnit=0;infoPage=0;previewId=0;locked=skillLocked=filterOpen=sortOpen=false;
         game=owner;frozen=std::move(snapshot);hover=-1;page=0;
         if(!offline && !frozen && tab==nearby)tab=dex;
@@ -693,6 +710,21 @@ struct Controls : JournalPage {
         if(action!=quickMode)quickOpen=false;
         if(action>=nearby && action<=settings)editLabels=false;
         if(action!=prefer)preferenceOpen=false;
+        if(action==showTraining){
+            trainingOpen=!trainingOpen;trainingPage=0;cursor=-1;
+        }else if(action==trainingPrev || action==trainingNext){
+            trainingPage=std::max(0,trainingPage+(action==trainingPrev?-1:1));cursor=-1;
+        }else trainingOpen=false;
+        if(action==openTrainingRow && id<book.training.size()){
+            const auto& row=book.training[id];
+            auto wanted=pins.allWantedSkills();
+            auto it=std::find(wanted.begin(),wanted.end(),row.skill);
+            routeSkillIdx=it==wanted.end()?-1:int(it-wanted.begin());
+            routeTarget=row.target;
+            routePillOffset=routeSkillIdx<0?int(std::distance(pins.counts.begin(),pins.counts.find(routeTarget))):
+                int(pins.counts.size())+routeSkillIdx;
+            skillDrillStack.clear();treeView=true;routeFocusOnly=true;page=0;cursor=-1;
+        }
         if(action!=profileMenu)profileOpen=false;
         if(action!=replaceSlot)replacement.clear();
         if(action==cancelReplace)cursor=-1;
@@ -1142,10 +1174,10 @@ struct Controls : JournalPage {
             text(g,L"选择后立即排序，保留搜索词和筛选条件。",480,136,340,14,soft);
             const wchar_t* skillNotes[]={
                 L"查效果时优先牧场和原野来源",L"优先有未保留来源怪的固有技能",
-                L"先看最早能学会的招式",L"先看固定消耗最低的招式",L"按技能图鉴原顺序浏览"};
+                L"先看最早能学会的招式",L"先看固定消耗最低的招式",L"按技能图鉴原顺序浏览",L"先看缺口，再看地点和合成步数"};
             static_assert(std::size(skillNotes)==std::size(skillOrders));
             for(int i=0;i<orderCount();++i){
-                int y=176+i*(tab==skills?53:41);
+                int y=178+i*(tab==skills?45:41);
                 const auto* label=tab==skills?skillOrders[i]:dexOrders[i];
                 std::wstring note;
                 if(tab==skills)note=skillNotes[i];
@@ -1161,8 +1193,8 @@ struct Controls : JournalPage {
             }
             if(tab==skills){
                 rule(g,480,451,332);
-                text(g,L"指定效果后，SP 和 MP 只比较符合条件的招式。",480,463,339,13,soft);
-                text(g,L"比例消耗、全部 MP 和被动排在固定消耗之后。",480,487,339,13,soft);
+                text(g,L"获取难度按单项估算，排除主力和保留个体。",480,463,339,13,soft);
+                text(g,L"地点仅作线索，合成步数只计算技能前置。",480,487,339,13,soft);
             }
             text(g,L"↑ ↓ 选择    ·    Enter 确认    ·    Esc 收起",480,519,336,13,skyBlue);
         };
@@ -1318,6 +1350,12 @@ struct Controls : JournalPage {
                 const auto* activeUnit=bindUnit?book.findUnit(bindUnit):nullptr;
                 bool starred=activeUnit?activeUnit->hasSkill(tn):bindMonster?pins.hasMonsterSkill(bindMonster,tn):pins.hasSkill(tn);
                 text(g,(starred?L"★ ":L"")+tn,32,y,290,16,starred?gold:white,true);
+                if(skillSort==acquisition && skillCosts.contains(tn)){
+                    const auto& cost=skillCosts.at(tn);
+                    text(g,cost.note(),32,y+25,401,13,cost.missing || cost.pending?gold:mint);
+                    if(skillMatches[tidx].count)text(g,ti.steps[skillMatches[tidx].first].effect,305,y+1,130,13,skyBlue);
+                    continue;
+                }
                 if(skillMatches[tidx].count)text(g,skillMatchLine(tidx),32,y+25,317,13,gold);
                 else text(g,hasEvo?ti.evo:(ti.summary.empty()?L"暂无说明":ti.summary),32,y+25,310,13,hasEvo?gold:soft);
                 const auto& node=art.skillCtx.talents.at(tn);
@@ -1342,11 +1380,11 @@ struct Controls : JournalPage {
             static const wchar_t* filters[]={L"全部",L"未收集",L"持有",L"缺料",L"未知"};
             if(tab==routes){
                 bool hasAnyGoal=!pins.counts.empty() || !pins.allWantedSkills().empty();
-                button({24,138,118,34},std::wstring(L"偏好·")+prefs[book.preference]+(preferenceOpen?L" ▴":L" ▾"),prefer,preferenceOpen);
+                button({24,138,118,34},std::wstring(hasAnyGoal?L"比较·":L"偏好·")+prefs[book.preference]+(preferenceOpen?L" ▴":L" ▾"),prefer,preferenceOpen);
                 if(hasAnyGoal){
                     button({148,138,84,34},routeFocusOnly?L"仅当前 ✓":L"全部路线",toggleRouteFocus,routeFocusOnly);
                     button({362,138,76,34},treeView?L"看资料":L"合成树",toggleTree,treeView);
-                    text(g,book.nextAction.empty()?L"参考牧场记录":book.nextAction,238,146,120,12,book.nextAction.empty()?soft:gold,true);
+                    button({239,138,116,34},L"培养进度",showTraining,trainingOpen);
                 }else{
                     text(g,L"按库存估算，等级和血统请在游戏确认",150,145,288,13,soft);
                 }
@@ -1636,15 +1674,59 @@ struct Controls : JournalPage {
             }
             else if(preferenceOpen){
                 Profiles::backdrop(g,0xff274863);
-                text(g,L"路线偏好",480,100,320,21,white,true);
-                text(g,L"选择后重新规划，已固定的配方保持不变。",480,142,334,14,soft);
+                const bool compare=!pins.counts.empty() || !pins.allWantedSkills().empty();
+                text(g,compare?L"比较配种方案":L"路线偏好",480,98,320,21,white,true);
+                text(g,compare?L"全部目标  ·  保留固定配方  ·  点选应用":L"选好目标后，这里会显示各方案的材料缺口。",480,139,334,13,soft);
                 const wchar_t* notes[]={L"兼顾配种步骤和招募数量",L"尽量减少中间配种步骤",
                     L"尽量利用现有库存和配方",L"有原野地点时优先直接驯服"};
                 for(int i=0;i<4;++i){
-                    button({480,194+i*68,108,38},prefs[i],setPreference+i,book.preference==i);
-                    text(g,notes[i],600,203+i*68,218,14,book.preference==i?mint:soft);
+                    int y=194+i*68;
+                    bool selectedMode=book.preference==i;
+                    button({480,y,104,38},prefs[i],setPreference+i,selectedMode);
+                    if(compare){
+                        const auto& estimate=estimates[i];
+                        text(g,estimate.summary(),596,y-2,226,13,selectedMode?mint:white,true);
+                        auto hint=estimate.check?L"待核 "+std::to_wstring(estimate.check)+L"  ·  ":std::wstring{};
+                        text(g,hint+estimate.example,596,y+21,224,12,soft);
+                    }else text(g,notes[i],596,y+8,224,14,selectedMode?mint:soft);
+                    if(i<3)rule(g,480,y+53,334);
+                }
+                if(compare){
+                    auto note=book.plan.limited?L"仅比较前 80 只。技能缺口按全部目标估算。":
+                        pins.counts.empty()?L"只有技能目标，配种偏好不会改变合成条件。":
+                        L"缺怪含同系材料。数量未知的怪物暂按缺少计算。";
+                    text(g,note,480,465,336,12,gold);
                 }
                 text(g,L"↑ ↓ 选择    ·    Enter 确认    ·    Esc 收起",480,512,336,13,skyBlue);
+            }else if(trainingOpen && tab==routes){
+                Profiles::backdrop(g,0xff274863);
+                const auto& rows=book.training;
+                int done=int(std::count_if(rows.begin(),rows.end(),[](const auto& r){return r.complete();}));
+                text(g,L"培养进度",480,98,162,21,white,true);
+                text(g,L"已达标  "+std::to_wstring(done)+L" / "+std::to_wstring(rows.size()),670,103,146,15,mint,true);
+                auto note=book.waitingForSave?L"正在识别存档，暂停确认进度":book.liveRanch?L"牧场同步中  ·  按同一个体的配招确认达标":
+                    book.hasProfile()?L"档案记录  ·  按同一个体的配招确认达标":L"仅有数量记录  ·  选定档案后可核对技能";
+                text(g,note,480,139,336,13,soft);
+                const int pages=std::max(1,(int(rows.size())+3)/4);
+                trainingPage=std::clamp(trainingPage,0,pages-1);
+                for(int k=0;k<4 && trainingPage*4+k<int(rows.size());++k){
+                    int index=trainingPage*4+k;
+                    const auto& row=rows[index];
+                    int y=181+81*k;
+                    auto color=row.complete()?mint:row.unknown?soft:gold;
+                    text(g,row.title,480,y,156,15,white,true);
+                    auto ratio=row.unknown?L"待核":std::to_wstring(row.done)+L" / "+std::to_wstring(row.total);
+                    text(g,ratio,636,y+1,94,14,color,true);
+                    text(g,row.detail,480,y+25,328,13,soft);
+                    pill(g,{480,y+53,332,5},0xff30445b,0xff30445b);
+                    if(row.done>0)pill(g,{480,y+53,std::max(5,332*row.done/row.total),5},color,color);
+                    button({728,y-5,86,28},row.skill.empty()?L"看路线":L"看技能",openTrainingRow,false,Species(index));
+                }
+                if(pages>1){
+                    if(trainingPage>0)button({480,510,86,30},L"上一页",trainingPrev);
+                    text(g,std::to_wstring(trainingPage+1)+L" / "+std::to_wstring(pages),623,515,90,13,soft);
+                    if(trainingPage+1<pages)button({728,510,86,30},L"下一页",trainingNext);
+                }else text(g,L"按当前库存重新计算，材料齐备后仍需完成配种。",480,517,336,12,skyBlue);
             }else if(!replacement.empty()){
                 Profiles::backdrop(g,0xff265359);
                 text(g,L"替换一项技能",480,100,318,21,white,true);
@@ -2266,8 +2348,9 @@ struct Controls : JournalPage {
                 if((page+1)*perPage<int(ids.size()))button({345,525,92,30},L"下一页",next);
         }
         SolidBrush line{Color(0xff304157)};g.FillRectangle(&line,24,571,808,1);
-        if(profileOpen || preferenceOpen || !replacement.empty())
-            text(g,profileOpen?L"Esc   收起档案":preferenceOpen?L"Esc   收起偏好":L"Esc   取消替换",704,584,131,13,soft);
+        if(trainingOpen)text(g,L"Esc   收起进度",704,584,131,13,soft);
+        else if(profileOpen || preferenceOpen || !replacement.empty())
+            text(g,profileOpen?L"Esc   收起档案":preferenceOpen?L"Esc   收起比较":L"Esc   取消替换",704,584,131,13,soft);
         else if(sortOpen)
             text(g,L"Esc   收起排序",704,584,131,13,soft);
         else if(filterOpen)
@@ -2379,14 +2462,15 @@ struct Controls : JournalPage {
                 else if(c->profileOpen)c->act(profileMenu);
                 else if(c->tab==settings && c->editLabels)c->act(editTags);
                 else if(c->preferenceOpen)c->act(prefer);
+                else if(c->trainingOpen)c->act(showTraining);
                 else if(c->sortOpen)c->act(sortMenu);
                 else if(c->filterOpen)c->act(filter);
                 else if(c->tab==routes && c->treeView && c->routeSkillIdx>=0 && !c->skillDrillStack.empty())c->act(drillSkillBack);
                 else if(!c->history.empty())c->act(back);
                 else c->dismiss();
                 break;
-            case VK_PRIOR:c->act(prev);break;
-            case VK_NEXT:c->act(next);break;
+            case VK_PRIOR:c->act(c->trainingOpen?trainingPrev:prev);break;
+            case VK_NEXT:c->act(c->trainingOpen?trainingNext:next);break;
             case 'Z':if((GetKeyState(VK_CONTROL)&0x8000) && c->canUndoWish())c->act(undoWish);break;
             case 0x46:if((GetKeyState(VK_CONTROL)&0x8000) && c->searchable())SetFocus(c->search);break;
             case VK_TAB:c->navigate(GetKeyState(VK_SHIFT)<0?VK_PRIOR:VK_NEXT);break;

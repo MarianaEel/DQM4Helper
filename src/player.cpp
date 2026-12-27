@@ -234,7 +234,12 @@ int controlTest(){
     if(ui.pins.monsterSkills.at(10029)==savedBuild || !press(ui.undoWish) || ui.pins.monsterSkills.at(10029)!=savedBuild)return 66;
     if(!press(ui.finishBindSkill) || !press(ui.remove) || !press(ui.undoWish) || ui.pins.monsterSkills.at(10029)!=savedBuild)return 67;
     ui.act(ui.routes);
+    if(!press(ui.showTraining) || !ui.trainingOpen || ui.book.training.empty())return 101;
+    SendMessageW(ui.hwnd,WM_KEYDOWN,VK_ESCAPE,0);
+    if(ui.trainingOpen || !ui.opened() || !press(ui.showTraining) || !press(ui.openTrainingRow))return 102;
+    if(ui.trainingOpen || !ui.routeFocusOnly || ui.routeRowMap.empty() || !press(ui.toggleRouteFocus))return 103;
     if(!press(ui.prefer) || !ui.preferenceOpen)return 68;
+    if(ui.estimates[ui.book.preference].missing!=ui.book.plan.unmet)return 104;
     SendMessageW(ui.hwnd,WM_KEYDOWN,VK_ESCAPE,0);
     if(ui.preferenceOpen || !ui.opened() || !press(ui.prefer) || !press(ui.setPreference+2) || ui.book.preference!=2)return 69;
     click(350,106);click(389,203);
@@ -277,6 +282,7 @@ int controlTest(){
             return code;
         };
         if(ui.skillIds.size()!=34)return failed(70);
+        if(!press(ui.sortMenu) || !press(ui.setSort+ui.acquisition) || ui.skillIds.size()!=34 || ui.skillCosts.size()!=318)return failed(105);
         if(!press(ui.sortMenu) || !ui.sortOpen)return failed(74);
         if(!press(ui.setSort+ui.leastSP))return failed(75);
         if(ui.skillSort!=ui.leastSP || ui.sortOpen || ui.skillIds.size()!=34)return failed(76);
