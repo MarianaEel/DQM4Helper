@@ -399,19 +399,31 @@ int run(bool test,DWORD pid){
         if(ui.updateScan(connected,containers,scan)){
             if(ui.opened() && ui.tab==ui.medals)InvalidateRect(ui.hwnd,nullptr,FALSE);
         }
-        if(!test && active && s->inField && liveRanch.read(*s,*ranchFrame)){
-            if(ui.book.syncLive(dir,*ranchFrame,ui.reserveLoadError) && ui.opened()){
+        const bool ranchReady=!test && active && s->inField && liveRanch.read(*s,*ranchFrame);
+        if(!test){
+            auto priorSave=ui.book.autoSaveHash;
+            bool changed=ranchReady?ui.book.syncLive(dir,*ranchFrame,ui.reserveLoadError):ui.book.pauseLive();
+            if(priorSave!=ui.book.autoSaveHash){
+                saveAt=0;
+                ui.book.dirty=true;
+                ui.bindUnit=ui.selectedUnit=0;
+                ui.history.clear();
+                ui.reserveSaveError=false;
+                if(ui.book.waitingForSave)ui.reserveLoadError=false;
+            }
+            if(changed && ui.opened()){
+                ui.frozen=ranchReady?s:nullptr;
                 ui.populate();InvalidateRect(ui.hwnd,nullptr,FALSE);
             }
         }
         HWND h=test?preview:foregroundGame();
-        if(!test && active && s->inField && now>=saveAt){
+        if(ranchReady && now>=saveAt && ui.book.canSaveLive(*ranchFrame)){
             saveAt=now+5000;
             if(!pending.valid() || pending.wait_for(std::chrono::seconds(0))==std::future_status::ready){
                 try{
                     if(pending.valid() && !pending.get() && log.is_open())log<<"No ranch snapshot saved\n";
                     auto targetPath=ui.book.currentSnapshotPath(dir);
-                    auto syncedCopy=ui.book.liveRanch?ui.book.units:std::vector<hud::Individual>{};
+                    auto syncedCopy=ui.book.units;
                     pending=std::async(std::launch::async,[targetPath,&entries=ui.book.entries,s,syncedCopy=std::move(syncedCopy)]{
                         return saveStock(targetPath,entries,*s,syncedCopy);
                     });

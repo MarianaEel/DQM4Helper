@@ -623,6 +623,25 @@ int main(){
             c.act(Controls::skills);c.skillQuery=L"群奶";c.skillSort=Controls::ranchFirst;c.populate();
             assert(!c.skillIds.empty() && c.art.talentOrder.at(c.skillIds.front())==L"全体恢复");
             assert(c.skillMatches.at(c.skillIds.front()).confirmed && c.skillMatches.at(c.skillIds.front()).confirmedSp==30);
+            // A species quota must apply even without an explicit individual lock.
+            const int healIndex=c.skillIds.front();
+            dual->inventory[10129].owned=1;
+            c.book.reserves[10129]=1;
+            c.populate();
+            auto kept=c.book.confirmSkill(L"全体恢复",dual.get());
+            assert(!kept.usableCount && !kept.bestUid && kept.reservedCount==1);
+            assert(!c.skillMatches.at(healIndex).confirmed && c.skillMatches.at(healIndex).confirmedReserved);
+            assert(!c.book.confirmSkill(L"全体恢复",nullptr).usableCount);
+            dual->inventory[10129].owned=2;
+            c.book.units[1].skills.push_back({L"全体恢复",60});
+            auto partial=c.book.confirmSkill(L"全体恢复",dual.get());
+            assert(partial.usableCount==1 && partial.reservedCount==1 && partial.bestUid==2 && partial.bestSp==60);
+            c.book.units[1].reserved=true;
+            partial=c.book.confirmSkill(L"全体恢复",dual.get());
+            assert(partial.usableCount==1 && partial.bestUid==1 && partial.bestSp==30);
+            c.book.units[1].reserved=false;
+            c.book.units[1].skills.pop_back();
+            c.book.reserves.clear();
             // Snapshot reporting 0 owned prevents stale confirmed recommendation.
             auto emptyDual=std::make_shared<Snapshot>(*dual);
             emptyDual->inventory[10129].owned=0;
@@ -684,6 +703,20 @@ int main(){
                 autoRestored.aliases[226]=10129;
                 assert(autoRestored.autoSaveHash==liveFrame->save.saveHash && autoRestored.reservedUnitKeys.at(3)==10129);
                 assert(autoRestored.syncLive(root,*liveFrame,loadErr) && !loadErr && autoRestored.units[0].reserved && !autoRestored.units[1].reserved);
+                // An unidentified frame must never attach new units to the previous save.
+                const auto identity=liveFrame->save;
+                assert(autoRestored.canSaveLive(*liveFrame));
+                liveFrame->save={};
+                assert(!autoRestored.canSaveLive(*liveFrame));
+                liveFrame->units[0].uid=77;
+                autoRestored.syncLive(root,*liveFrame,loadErr);
+                assert(!autoRestored.hasProfile() && !autoRestored.liveRanch && autoRestored.units.empty());
+                assert(autoRestored.waitingForSave && !autoRestored.saveReserves(root));
+                assert(!autoRestored.confirmSkill(L"全体恢复",dual.get()).usableCount);
+                assert(Book::loadActiveSelection(root).autoHash==identity.saveHash);
+                liveFrame->save=identity;
+                liveFrame->units[0].uid=3;
+                assert(autoRestored.syncLive(root,*liveFrame,loadErr) && autoRestored.units[0].reserved);
                 // If UID 3 now belongs to a DIFFERENT species (e.g. new game), RESERVE_UNIT does NOT falsely reserve it!
                 autoRestored.aliases[158]=10003;
                 liveFrame->units[0].rawSpecies=158;
@@ -691,6 +724,7 @@ int main(){
                 // Switching to a second auto save hash isolates completely!
                 liveFrame->units[0].rawSpecies=226;
                 liveFrame->save.saveHash=dqm4::v1::ranch::fnv1a64("other|default_slot|p2");
+                assert(!c.book.canSaveLive(*liveFrame));
                 strcpy_s(liveFrame->save.protagonist,"SaveB");
                 assert(c.book.syncLive(root,*liveFrame,loadErr) && !loadErr);
                 assert(c.book.reservedUnitKeys.empty() && c.book.reserve(10129)==0);

@@ -66,6 +66,12 @@ int main(){
             ++s.session;assert(!rReader.read(s,*rx));--s.session;
             tx->units[1].uid=3;assert(!rSrc.send(s,*tx));
             tx->units[1].uid=6;tx->save.saveHash=0;assert(!rSrc.send(s,*tx));
+            tx->save.valid=0;
+            assert(!rSrc.send(s,*tx) && !rReader.read(s,*rx));
+            tx->save.valid=1;tx->save.saveHash=123;
+            assert(rSrc.send(s,*tx) && rReader.read(s,*rx));
+            tx->save.slotName[0]=0;
+            assert(!rSrc.send(s,*tx) && !rReader.read(s,*rx));
             std::cout<<"Ranch transport, save identity, expiry and validation OK\n";
         }
         assert(!bridge.frame(meta,cam,{&m,1}));

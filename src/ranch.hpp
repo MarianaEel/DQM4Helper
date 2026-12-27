@@ -70,6 +70,7 @@ struct RanchProfile {
     std::wstring autoLabel, autoSlotName, autoProtagonist;
     uint32_t autoPlaySeconds = 0;
     bool liveRanch = false; // true when units were populated from live game memory this session
+    bool waitingForSave = false;
 
     std::map<Species,int> reserves;
     std::map<uint32_t,Species> reservedUnitKeys; // persisted per-UID reserve for live-synced units
@@ -102,6 +103,7 @@ struct RanchProfile {
         return L"未选档案";
     }
     std::wstring activeLabel() const {
+        if(waitingForSave)return L"等待读档";
         if(autoSaveHash) {
             std::wstring name = !autoProtagonist.empty() ? autoProtagonist :
                                 !autoLabel.empty() ? autoLabel : L"游戏存档";
@@ -245,18 +247,31 @@ struct RanchProfile {
     SkillConfirmation confirmSkill(const std::wstring& talent, const Snapshot* snap) const {
         SkillConfirmation out{};
         if(!hasProfile() || talent.empty())return out;
+        struct Candidates { int count=0; const Individual* best=nullptr; };
+        std::map<Species,Candidates> groups;
         for(const auto& u:units){
             if(!u.hasSkill(talent))continue;
-            // If current snapshot explicitly reports 0 owned for this species, do not treat as available.
-            if(snap){
-                auto owned=snap->lookup(u.species).owned;
-                if(owned && *owned<=0)continue;
-            }
+            if(snap && snap->lookup(u.species).owned.value_or(1)<=0)continue;
             if(u.reserved){
                 ++out.reservedCount;
                 continue;
             }
-            ++out.usableCount;
+            auto& group=groups[u.species];
+            ++group.count;
+            if(!group.best || u.skillSp(talent)>group.best->skillSp(talent))group.best=&u;
+        }
+        for(const auto& [species,group]:groups){
+            const auto owned=snap?snap->lookup(species).owned:std::nullopt;
+            const int keep=reserveCount(species);
+            // The quota includes locked individuals. Without a stock count, don't
+            // promise a spare if any part of the quota is still unassigned.
+            const int available=owned?std::max(0,*owned-keep):
+                (keep>reservedUnits(species)?0:group.count);
+            const int usable=std::min(group.count,available);
+            out.reservedCount+=std::min(group.count-usable,std::max(0,keep-reservedUnits(species)));
+            if(!usable)continue;
+            out.usableCount+=usable;
+            const auto& u=*group.best;
             int sp=u.skillSp(talent);
             if(!out.bestUid || sp>out.bestSp){
                 out.bestSp=sp;
@@ -273,6 +288,7 @@ struct RanchProfile {
         activeSlot = autoHash ? 0 : slot;
         autoSaveHash = autoHash;
         liveRanch = false;
+        waitingForSave = false;
         reserves.clear();
         reservedUnitKeys.clear();
         units.clear();
@@ -356,6 +372,7 @@ struct RanchProfile {
     }
 
     bool saveCurrent(const std::filesystem::path& dir) const {
+        if(waitingForSave)return false;
         auto target=currentProfilePath(dir);
         auto tmp=target;tmp+=L".tmp";
         std::ofstream out(tmp,std::ios::trunc);
@@ -378,13 +395,26 @@ struct RanchProfile {
         return out && MoveFileExW(tmp.c_str(),target.c_str(),MOVEFILE_REPLACE_EXISTING);
     }
 
+    // Detach in memory only. Leave the last verified selection and files intact for offline use.
+    bool pauseLive() {
+        if(!autoSaveHash)return false;
+        *this=RanchProfile{};
+        waitingForSave=true;
+        return true;
+    }
+
+    bool canSaveLive(const ranch::Frame& frame) const {
+        return liveRanch && ranch::identified(frame.save) && autoSaveHash==frame.save.saveHash;
+    }
+
     // Apply live ranch frame from provider. Auto-switches profile on saveHash change!
     template<typename SpeciesCheck>
     bool syncLiveFrame(const std::filesystem::path& dir, const ranch::Frame& frame,
                        const std::map<Species,Species>& aliases, SpeciesCheck&& validSpecies,
                        size_t maxEntries, bool& loadError) {
         bool changed = false;
-        if(frame.save.valid && frame.save.saveHash) {
+        if(!ranch::identified(frame.save))return pauseLive();
+        {
             auto slotW = field::Pins::fromUtf8(frame.save.slotName);
             auto protW = field::Pins::fromUtf8(frame.save.protagonist);
             std::wstring label = !protW.empty() && !slotW.empty() ? (protW + L" · " + slotW)
