@@ -256,6 +256,16 @@ int controlTest(){
     if(ui.ids.size()!=1 || ui.ids.front()!=10029)return 28;
     // Exercise local profile switching, individual confirmation, and save isolation in native window.
     if(!press(ui.profileMenu) || !ui.profileOpen || !press(ui.setProfile+1) || ui.book.activeSlot!=1)return 85;
+    {
+        hud::Individual sampleUnit;
+        sampleUnit.species=10029;sampleUnit.synced=true;sampleUnit.uid=99;sampleUnit.party=3;
+        sampleUnit.level=8;sampleUnit.unspentSp=10;sampleUnit.skills={{L"史莱姆源力",0}};
+        ui.book.units.push_back(sampleUnit);
+        if(!press(ui.showAdvisor) || !ui.advisor.current() || !press(ui.buildLock) || !ui.advisor.locked)return 101;
+        if(!press(ui.buildLock) || !press(ui.buildRoles) || !ui.roleView || !press(ui.buildRoles))return 102;
+        if(!press(ui.buildFilter) || !press(ui.buildSelect) || !press(ui.showAdvisor) || ui.advisorOpen)return 103;
+        ui.book.units.clear();
+    }
     if(!press(ui.monsterUnits) || ui.infoMode!=ui.monsterUnits)return 86;
     if(!press(ui.unitAdd) || ui.book.units.size()!=1)return 87;
     if(!press(ui.unitReserve) || ui.book.reserve(10029)!=1 || ui.book.usable(10029,*cached)!=2)return 88;
@@ -420,6 +430,7 @@ int run(bool test,DWORD pid){
             auto priorSave=ui.book.autoSaveHash;
             bool changed=ranchReady?ui.book.syncLive(dir,*ranchFrame,ui.reserveLoadError):ui.book.pauseLive();
             if(priorSave!=ui.book.autoSaveHash){
+                ui.advisor={};
                 saveAt=0;
                 ui.book.dirty=true;
                 ui.bindUnit=ui.selectedUnit=0;

@@ -234,7 +234,70 @@ static void testRanchAdvice(){
     b.waitingForSave=false;b.autoSaveHash=0;
     assert(!ranchAdvice(b,c.art)[1].unit);
 }
+static void testShortBuilds(){
+    Book book;Profiles art;
+    assert(book.load("data"));art.load("data");
+    BuildAdvisor a;
+    book.autoSaveHash=48;book.liveRanch=true;
+    auto addUnit=[&](Species id,uint32_t uid){
+        Individual u;u.synced=true;u.uid=uid;u.species=id;u.party=3;u.level=8;u.unspentSp=12;
+        u.skills={{art.innateSkill.at(id),0}};
+        book.units.push_back(u);
+    };
+    addUnit(10007,11);addUnit(10204,12);
+    a.update(book,art,false);
+    auto has=[&](int depth,Species species){
+        for(const auto& b:a.lists[depth+1])if(b.target==species)return true;
+        return false;
+    };
+    assert(has(1,10043) && !has(2,10073));
+    addUnit(10280,13);
+    a.update(book,art,false);
+    assert(has(2,10073));
+    for(const auto& list:a.lists){
+        assert(list.size()<=3);
+        for(const auto& b:list){
+            std::set<uint32_t> used;
+            for(const auto& parent:b.stock)assert(used.insert(parent.uid).second);
+            std::set<std::wstring> trees;
+            int sum=0;
+            for(const auto& m:b.moves){assert(trees.insert(m.tree).second);sum+=m.need;}
+            assert(sum==b.sp && trees.size()<=3 && !trees.empty());
+            if(b.target==10073)assert(b.mid==10043);
+        }
+    }
+    a.filter=3;a.lock();assert(a.locked);
+    book.units[0].reserved=true;a.update(book,art,false);
+    assert(!has(1,10043) && !has(2,10073) && a.changed);
+    a.lock();assert(!a.locked);
+    book.units[0].reserved=false;book.units[0].party=1;a.update(book,art,false);
+    assert(!has(2,10073));
+    book.units[0].party=3;book.reserves[10007]=1;a.update(book,art,false);
+    assert(!has(2,10073));
+    addUnit(10007,14);a.update(book,art,false);assert(has(2,10073));
+    book.units.erase(book.units.begin()+1);a.update(book,art,false);assert(!has(2,10073));
+    a.filter=0;book.units.clear();addUnit(10003,15);
+    book.units[0].skills={{L"史莱姆源力",3},{L"爆炸之心",0}};
+    book.units[0].unspentSp=3;a.update(book,art,false);
+    assert(a.current() && !a.current()->gap() && a.current()->sp<=3);
+    a.lock();book.units[0].unspentSp=0;a.update(book,art,false);assert(a.changed);
+    ++book.autoSaveHash;a.update(book,art,false);assert(!a.locked);
+    book.liveRanch=false;a.update(book,art,false);assert(!a.current());
+    a.update(book,art,true);assert(a.current());
+    book.waitingForSave=true;a.update(book,art,true);assert(!a.current());
+    book.waitingForSave=false;book.units.clear();
+    auto species=book.entries.begin();
+    for(uint32_t i=0;i<1024;++i){
+        addUnit(species->first,i+1);
+        if(++species==book.entries.end())species=book.entries.begin();
+    }
+    auto start=GetTickCount64();a.update(book,art,true);auto end=GetTickCount64();
+    assert(a.current());
+    for(int i=0;i<100;++i)a.update(book,art,true);
+    std::cout<<"1024 ranch units: refresh "<<end-start<<"ms, 100 cached reads "<<GetTickCount64()-end<<"ms\n";
+}
 int main(){
+    testShortBuilds();
     testRanchAdvice();
     testSkillAllocation();
     testCoInheritanceAndCrossGoal();

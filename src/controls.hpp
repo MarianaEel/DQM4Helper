@@ -22,7 +22,8 @@ struct JournalPage {
           unitReserve=271,unitParty=272,unitSize=273,unitLevelMore=274,unitLevelLess=275,unitPlusMore=276,unitPlusLess=277,
           unitAddInnate=278,unitPickSkill=279,unitFinishSkill=280,unitSkillSpLess=281,unitSkillSpMore=282,unitSkillRemove=283,
           editTags=300,editTag,tagFormat,tagSize,tagOpacity,restoreTag,limitTags,mergeTags,rankTags,peekKey,quickMode,
-          showTraining=320,trainingPrev,trainingNext,openTrainingRow,showAdvisor};
+          showTraining=320,trainingPrev,trainingNext,openTrainingRow,showAdvisor,
+          buildFilter,buildSelect,buildLock,buildRoles};
     static_assert(setSkillSource+5<=setSkillState && setSkillState+3<=setSpotSource);
     int tab=nearby,page=0;
     Species selected=0,previewId=0,infoId=0,bindMonster=0;
@@ -59,6 +60,8 @@ struct Controls : JournalPage {
     bool preferenceOpen=false,profileOpen=false,wishSaveError=false;
     bool trainingOpen=false;
     bool advisorOpen=false;
+    BuildAdvisor advisor;
+    bool roleView=false;
     int trainingPage=0;
     uint64_t estimateRevision=0;
     std::array<RouteEstimate,4> estimates;
@@ -709,6 +712,18 @@ struct Controls : JournalPage {
     }
     void act(int action,Species id=0){
         art.hoverStep=-1;
+        if(action>=buildFilter && action<=buildRoles){
+            if(!advisorOpen || !inRanch())return;
+            if(action==buildRoles)roleView=!roleView;
+            if(action==buildLock)advisor.lock();
+            if(!advisor.locked){
+                if(action==buildFilter && id<4){advisor.filter=int(id);advisor.index=0;}
+                if(action==buildSelect && id<advisor.lists[advisor.filter].size())advisor.index=int(id);
+            }
+            cursor=hover=-1;
+            if(hwnd){SetFocus(hwnd);InvalidateRect(hwnd,nullptr,FALSE);}
+            return;
+        }
         if(action!=quickMode)quickOpen=false;
         if(action>=nearby && action<=settings)editLabels=false;
         if(action!=prefer)preferenceOpen=false;
@@ -740,6 +755,7 @@ struct Controls : JournalPage {
         if(action>=setProfile && action<=setProfile+RanchProfile::maxSlots){
             int slot=action-setProfile;
             reserveLoadError=!book.switchProfile(directory,slot);
+            advisor={};
             reserveSaveError=false;
             profileOpen=false;selectedUnit=0;bindUnit=0;cursor=-1;page=0;previewId=0;locked=false;
             if(onProfileChanged)onProfileChanged(slot);
@@ -1085,6 +1101,77 @@ struct Controls : JournalPage {
             }
         }else if(hits[first].action==dec)++cursor;
         if(cursor>=first && cursor<end)focusResult(cursor);
+    }
+    template<class Button>
+    void drawBuilds(Graphics& g,Button& button){
+        const auto* b=advisor.current();
+        text(g,offline?L"上次同步":L"实时牧场",603,103,102,13,offline?gold:mint,true);
+        if(!advisor.locked){
+            static constexpr const wchar_t* modes[]={L"综合",L"直接练",L"配一次",L"配两次"};
+            for(int i=0;i<4;++i)button({478+86*i,136,80,32},modes[i],buildFilter,advisor.filter==i,Species(i));
+            const auto& list=advisor.lists[advisor.filter];
+            for(int i=0;i<int(list.size());++i)
+                button({478+115*i,177,109,33},book.name(list[i].target),buildSelect,i==advisor.index,Species(i));
+        }else{
+            text(g,L"本次锁定  ·  "+book.name(b->target),480,142,330,17,gold,true);
+            text(g,advisor.changed?L"个体或材料已变，旧计划请勿直接执行":L"本次会话保留此方案，不修改愿望单",480,180,334,14,advisor.changed?gold:soft);
+        }
+        if(!b){
+            text(g,advisor.filter>1?L"没有符合条件的短配方":L"没有可核对的培养方案",480,250,334,18,white,true);
+            text(g,L"请同步个体技能，或检查主力和保留设置。",480,289,334,14,soft);
+            text(g,L"只考虑明确亲代或指定亲代搭配同系素材。",480,315,334,14,soft);
+            return;
+        }
+        const auto& first=b->stock.front();
+        auto label=[&](size_t n){
+            const auto& u=b->stock[n];
+            return book.name(u.species)+L" #"+std::to_wstring(u.uid);
+        };
+        const auto& core=b->moves.front();
+        text(g,std::wstring(RanchBuild::roles[b->role()])+L"  ·  "+b->stage(),480,222,244,17,mint,true);
+        button({736,217,80,31},advisor.locked?L"解锁":L"锁定",buildLock,bool(advisor.locked));
+        auto baseline=advisor.mainPower[b->role()];
+        const int gap=advisor.mainGap[b->role()];
+        std::wstring reason=baseline?(baseline>=core.value?L"主力已能胜任，可暂不换":L"同定位提升候选"):
+            gap==INT_MAX?std::wstring(L"补主力缺口"):gap?L"主力同类招式还差 "+std::to_wstring(gap)+L" SP":L"主力也可加点补齐";
+        if(!core.trait.empty())reason+=L" · "+core.trait+L"契合";
+        text(g,reason,480,253,337,14,skyBlue,true);
+        rule(g,480,280,334);
+        int y=292;
+        for(const auto& m:b->moves){
+            text(g,m.tree,480,y,122,m.tree.size()>8?11:13,white,true);
+            text(g,std::to_wstring(m.goal)+L" SP → "+m.move,602,y,212,13,white);
+            y+=26;
+        }
+        rule(g,480,378,334);
+        if(!b->depth()){
+            text(g,label(0)+L"  ·  "+Individual::partyLabel(first.party)+L"  Lv."+std::to_wstring(first.level),480,390,336,15,white,true);
+            text(g,L"合计再投 "+std::to_wstring(b->sp)+L" SP   ·   余点 "+(first.unspentSp<0?L"未知":std::to_wstring(first.unspentSp))
+                +L"   ·   尚缺 "+std::to_wstring(b->gap()),480,424,334,14,soft);
+            auto todo=std::find_if(b->moves.begin(),b->moves.end(),[](const auto& m){return m.need>0;});
+            auto nextStep=todo==b->moves.end()?std::wstring(first.party==1?L"继续使用当前主力":L"可试上阵，换人前检查体型和空位"):
+                std::wstring(todo->need>first.unspentSp?L"练级后补 ":L"先点 ")+todo->tree+L"  +"+std::to_wstring(todo->need)+L" SP";
+            text(g,nextStep,480,461,334,15,gold,true);
+            text(g,L"按现有技能和基础特性估算，实际解锁请核对。",480,509,336,13,soft);
+        }else{
+            auto result=book.name(b->mid?b->mid:b->target);
+            text(g,label(0)+L" × "+label(1)+L" → "+result,480,387,340,12,white,true);
+            if(b->mid)text(g,result+L" × "+label(2)+L" → "+book.name(b->target),480,412,340,12,white,true);
+            std::wstring train;
+            for(const auto& u:b->stock)if(u.level<10)train+=L"#"+std::to_wstring(u.uid)+L" ";
+            text(g,train.empty()?L"现有亲代已达 Lv.10":L"先练 "+train+L"到 Lv.10",480,440,337,14,gold,true);
+            auto keep=b->mid?L"中间代 Lv.10 · "+(b->carry.empty()?std::wstring(L"无需指定继承"):L"保留 "+b->carry):
+                std::wstring(L"配种时优先选上列技能，按顺序投入 SP。");
+            text(g,keep,480,466,338,keep.size()>25?11:13,skyBlue);
+            std::wstring bench;
+            for(const auto& u:b->stock)if(u.party==2)bench+=L"#"+std::to_wstring(u.uid)+L" ";
+            text(g,bench.empty()?L"将消耗上述亲代，请先核对游戏预览。":L"消耗亲代，含替补 "+bench+L"请核对",480,493,338,13,bench.empty()?soft:gold);
+            uint32_t shared=0;
+            for(const auto& other:advisor.lists[advisor.filter])if(other.target!=b->target)
+                for(auto& x:other.stock)for(auto& u:b->stock)if(x.uid==u.uid)shared=x.uid;
+            text(g,shared?L"#"+std::to_wstring(shared)+L" 也用于其他方案，请择一培养。":
+                L"各方案独立。解锁配种后核对继承与目标 SP。",480,516,338,13,shared?gold:soft);
+        }
     }
     void paint(Graphics& g){
         configure(g);g.Clear(Color(journalInk));hits.clear();art.wanted.clear();
@@ -1670,9 +1757,12 @@ struct Controls : JournalPage {
             if(profileOpen)profilePanel();
             else if(advisorOpen && inRanch()){
                 Profiles::backdrop(g,0xff274863);
-                text(g,L"新手配队  ·  现有技能",480,98,334,20,white,true);
-                const bool ready=book.hasProfile() && !book.waitingForSave && (offline || book.liveRanch);
-                if(!ready)text(g,L"等待识别存档并同步牧场",480,150,334,15,gold);
+                if(reserveLoadError)advisor={};
+                else advisor.update(book,art,offline);
+                text(g,roleView?L"主力体检":L"培养推荐",480,98,126,20,white,true);
+                button({710,94,106,32},roleView?L"培养推荐":L"主力体检",buildRoles);
+                if(!advisor.initialized)text(g,reserveLoadError?L"保留记录异常，已暂停推荐":L"等待识别存档并同步牧场",480,150,334,15,gold);
+                else if(!roleView)drawBuilds(g,button);
                 else{
                     text(g,offline?L"上次同步记录  ·  请在游戏中核对":L"当前牧场  ·  优先补齐主力缺少的招式",480,135,334,14,soft);
                     int y=168;
