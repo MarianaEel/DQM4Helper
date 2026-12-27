@@ -12,15 +12,21 @@ int main(){
         c.directory=root;
         assert(c.book.load("data"));c.art.load("data");
         assert(c.art.banner);
+        for(auto [w,h]:{std::pair{1280,720},std::pair{1366,768},std::pair{1920,1080},std::pair{3840,2160}}){
+            for(float dpi:{.75f,1.f,1.25f,1.5f,2.f}){
+                float z=Controls::fitZoom(dpi,w,h-40);
+                assert(z<=dpi && int(z*Controls::width)<=w-30 && int(z*Controls::height)<=h-70);
+            }
+        }
         auto s=std::make_shared<Snapshot>();
         s->inventory={{1,{Record::recruited,2}},{2,{Record::unseen,0}},{3,{Record::seen,0}}};
         s->visible={{1,"史莱姆骑士",.3f,.5f},{2,"小恶魔",.5f,.5f},{2,"小恶魔",.6f,.5f},
                     {3,"龙",.75f,.4f},{4,"史莱姆",.25f,.5f}};
         c.frozen=s;c.populate();assert(c.ids.size()==4);
         const CLSID png={0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0,0,0xf8,0x1e,0xf3,0x2e}};
-        auto render=[&](const wchar_t* path){
-            Bitmap image(Controls::width,Controls::height);
-            { Graphics g(&image);c.paint(g); }
+        auto render=[&](const wchar_t* path,float scale=1.f){
+            Bitmap image(int(Controls::width*scale),int(Controls::height*scale));
+            { Graphics g(&image);g.ScaleTransform(scale,scale);c.paint(g); }
             assert(image.Save(path,&png)==Ok);
             for(auto hit:c.hits)assert(hit.rect.x+hit.rect.w<=Controls::width && hit.rect.y+hit.rect.h<=Controls::height);
         };
@@ -130,7 +136,9 @@ int main(){
         };
         press(740,510);assert(c.medalFocus && c.notifyMedals);
         press(740,510);assert(!c.medalFocus);
-        press(571,405);assert(c.containerMode==2);
+        press(536,405);assert(c.containerMode==0);
+        press(591,405);assert(c.containerMode==1);
+        press(650,405);assert(c.containerMode==2);
         c.containerMode=0;c.readMedals();assert(c.containerMode==2 && c.showPlants);
         press(730,405);assert(!c.showPlants);
         c.showPlants=true;c.readMedals();assert(!c.showPlants);
@@ -139,21 +147,25 @@ int main(){
         press(555,510);assert(!c.notifyMedals);
         press(390,200);assert(!c.tracked);
         c.readMedals();assert(!c.notifyMedals && !c.tracked);
+        c.spotQuery=L"不存在的地点";c.populate();assert(c.ids.empty());
+        render(L"build/medal-empty.png");
+        press(233,355);assert(c.spotQuery.empty() && c.ids.size()==36);
+        c.spotQuery=L"沉船";c.populate();
         press(105,105);assert(c.tab==Controls::dex && c.ids.size()==580);
         press(160,105);assert(c.tab==Controls::skills && c.skillIds.size()==318);
         c.skillQuery=L"混沌术士";c.populate();assert(c.skillIds.size()>=1);
         assert(c.art.talentOrder.at(c.skillIds.front())==L"混沌术士");
         c.skillQuery.clear();c.populate();
-        press(360,155);assert(c.filterOpen && c.skillFilter==0 && c.skillIds.size()==318);
+        press(265,155);assert(c.filterOpen && c.skillFilter==0 && c.skillIds.size()==318);
         render(L"build/skill-filter.png");
         assert((c.sourceCounts==std::array<int,5>{318,232,25,54,7}));
         press(648,387);assert(c.filterOpen && c.skillIds.size()==7);
         press(744,520);assert(!c.filterOpen && c.skillIds.size()==7);
         render(L"build/skill-reward.png");
         c.act(Controls::next);assert(c.page==1);
-        press(360,155);press(754,353);assert(c.skillIds.size()==25 && !c.page);
-        press(360,155);render(L"build/skill-random.png");
-        press(360,155);press(526,386);assert(c.skillIds.size()==54);
+        press(265,155);press(754,353);assert(c.skillIds.size()==25 && !c.page);
+        press(265,155);render(L"build/skill-random.png");
+        press(265,155);press(526,386);assert(c.skillIds.size()==54);
         press(648,353);assert(c.skillIds.size()==232);
         c.skillQuery=L"史莱姆源力";c.populate();
         assert(!c.skillIds.empty() && c.sourceCounts[1]==int(c.skillIds.size()));
@@ -163,10 +175,10 @@ int main(){
         press(640,448);assert(c.skillState()==1 && c.skillIds.empty());
         press(745,448);assert(c.skillState()==2 && c.skillIds.size()==318);
         press(520,520);press(744,520);assert(!c.filterOpen && !c.skillState() && c.skillIds.size()==318);
-        press(360,155);press(601,171);press(579,297);
+        press(265,155);press(601,171);press(579,297);
         assert(c.skillEffect==1 && c.skillScope==1 && c.skillIds.size()==34);
         const auto heals=c.skillIds;
-        assert(c.art.talentOrder.at(heals.front())==L"白龙王" && c.skillMatches[heals.front()].sp==20);
+        assert(c.skillMatches[heals.front()].wild && !c.skillMatches[heals.front()].delayed);
         assert(c.skillMatchLine(heals.front()).find(L"26 MP")!=std::wstring::npos);
         assert(c.skillMatchLine(heals.back()).find(L"下回合")!=std::wstring::npos);
         for(size_t i=0;i<c.art.talentOrder.size();++i){
@@ -184,9 +196,103 @@ int main(){
         press(525,354);press(642,448);assert(c.skillIds.empty() && c.stateCounts[0]==34);
         press(526,448);press(744,520);assert(!c.filterOpen && c.skillIds==heals);
         render(L"build/skill-healing.png");
+        press(385,155);assert(c.sortOpen && !c.filterOpen);
+        render(L"build/skill-sort.png");
+        press(530,297);
+        assert(!c.sortOpen && c.skillSort==Controls::leastSP && c.skillScope==1 && c.skillEffect==1);
+        assert(c.art.talentOrder.at(c.previewSkill)==L"白龙王" && c.skillMatches[c.previewSkill].sp==20);
+        assert(std::is_permutation(heals.begin(),heals.end(),c.skillIds.begin(),c.skillIds.end()));
+        assert(std::is_sorted(c.skillIds.begin(),c.skillIds.end(),[&](int a,int b){return c.skillMatches[a].sp<c.skillMatches[b].sp;}));
+        render(L"build/skill-sort-sp.png");
+        c.act(Controls::next);press(385,155);renderButtons();
+        c.navigate(VK_DOWN);c.navigate(VK_RETURN);
+        assert(!c.page && !c.sortOpen && c.skillSort==Controls::leastMP && c.skillIds.size()==34);
+        assert(std::is_sorted(c.skillIds.begin(),c.skillIds.end(),[&](int a,int b){return c.skillMatches[a].mp<c.skillMatches[b].mp;}));
+        assert(c.skillMatchLine(c.previewSkill).starts_with(L"26 MP"));
+        for(auto i:c.skillIds){
+            const auto& m=c.skillMatches[i];
+            assert((m.mask&(1u<<m.first)) && m.mp>=26);
+            for(int j=0;j<10;++j)if(m.mask&(1u<<j))
+                assert(m.mp<=c.art.stepEffect(c.art.talentInfo.at(c.art.talentOrder[i]),j).fixedMp());
+        }
+        render(L"build/skill-sort-mp.png");
+        c.act(Controls::clearFilter);
+        assert(c.skillSort==Controls::leastMP && c.skillIds.size()==318);
+        assert(c.skillMatches[c.skillIds.front()].mp==0 && c.skillMatches[c.skillIds.back()].mp==INT_MAX);
+        for(auto i:c.skillIds)assert(!c.skillMatchLine(i).empty());
+        for(auto key:{L"基加玛霍托拉",L"玛达恩乔",L"美加扎尔",L"休息防护大"})
+            assert(c.art.abilities.at(key).fixedMp()==INT_MAX);
+        c.skillQuery=L"爆炸之心";c.act(Controls::setEffect+7);
+        const int blast=c.skillIds.front();
+        assert(c.art.talentOrder.at(blast)==L"爆炸之心" && c.skillMatchLine(blast).starts_with(L"4 MP  裂盔斩"));
+        const auto mask=c.skillMatches[blast].mask;
+        c.act(Controls::setSort+Controls::leastSP);
+        assert(c.skillMatches[blast].mask==mask && c.skillMatchLine(blast).starts_with(L"3 SP  伊奥"));
+        c.act(Controls::clearFilter);
+        c.skillQuery=L"全体回血";c.act(Controls::setSort+Controls::catalogOrder);
+        assert(c.skillIds.size()==34 && std::is_sorted(c.skillIds.begin(),c.skillIds.end()));
+        c.skillQuery.clear();c.act(Controls::setSort+Controls::recommended);
         c.act(Controls::clearFilter);assert(!c.skillEffect && !c.skillScope);
-        for(auto q:{L"全体回血",L"群奶",L"全队加血",L"全体 治疗",L"群体恢复ＨＰ",L"群疗",L"给全队回血",L"全体回hp",L"全体回 HP",L"全体 HP 恢复"}){
+        for(auto q:{L"全体回血",L"群奶",L"我想要全体回血",L"想找群奶",L"全队加血",L"全体 治疗",L"群体恢复ＨＰ",L"群疗",L"给全队回血",L"全体回hp",L"全体回 HP",L"全体 HP 恢复"}){
             c.skillQuery=q;c.populate();assert(c.skillIds==heals);
+        }
+        {
+            c.skillQuery=L"全体回血";
+            s->inventory[10129]={Record::recruited,std::nullopt};
+            c.populate();assert(c.skillIds==heals);
+            s->inventory[10129].owned=0;
+            c.populate();assert(c.skillIds==heals);
+            s->inventory[10129].owned=1;
+            c.act(Controls::setScope+1);
+            const auto first=c.skillIds.front();
+            assert(c.art.talentOrder[first]==L"全体恢复" && c.skillMatches[first].sp==30);
+            assert(c.skillMatches[first].hasSource && c.skillIds.size()==heals.size());
+            c.book.reserves[10129]=1;c.book.dirty=true;c.populate();
+            assert(!c.skillMatches[first].hasSource && c.skillIds.size()==heals.size());
+            auto alternate=*s;alternate.inventory[10003]={Record::recruited,1};
+            assert(c.book.bestSkillOwner({10129,10003},alternate)==10003);
+            c.book.reserves.clear();c.book.dirty=true;c.populate();
+            assert(c.skillMatches[first].hasSource);
+            c.previewTalent(first,true);
+            render(L"build/skill-ranch.png");
+            press(540,466);
+            assert(c.selected==10129 && c.infoMode==Controls::habitats);
+            render(L"build/skill-location.png");
+            c.act(Controls::detail);
+            assert(c.tab==Controls::skills && c.previewSkill==first && c.skillLocked);
+            press(760,435);
+            assert(c.tab==Controls::dex && c.query==L"全体恢复" && c.ids.size()==4);
+            render(L"build/skill-owners.png");
+            c.act(Controls::setRank+1);
+            assert(c.ids.empty());render(L"build/skill-owners-empty.png");
+            press(529,291);assert(!c.rankFilter && c.query==L"全体恢复" && c.ids.size()==4);
+            c.act(Controls::setRank+1);
+            press(80,592);
+            assert(c.tab==Controls::skills && c.skillLocked && c.skillScope==1 && !c.rankFilter);
+            assert(c.skillQuery==L"全体回血" && c.previewSkill==first && c.history.empty());
+            c.offline=true;c.stockStamp=L"快照 12/25 18:30";c.populate();
+            render(L"build/skill-ranch-offline.png");
+            c.offline=false;c.stockStamp.clear();
+            c.act(Controls::next);
+            auto other=c.skillIds[Controls::perPage+1];
+            c.previewTalent(other,true);c.act(Controls::jump,10129);
+            c.act(Controls::jump,10003);c.act(Controls::back);
+            assert(c.selected==10129);c.act(Controls::back);
+            assert(c.page==1 && c.previewSkill==other && c.skillLocked);
+            c.act(Controls::setSort+Controls::ranchFirst);
+            assert(c.skillIds.front()==first && !c.page && c.skillQuery==L"全体回血");
+            assert(std::is_sorted(c.skillIds.begin()+1,c.skillIds.end()));
+            c.act(Controls::searchSkillOwners);c.act(Controls::back);
+            assert(c.skillSort==Controls::ranchFirst && c.previewSkill==first);
+            c.act(Controls::setSort+Controls::recommended);
+            c.act(Controls::clearFilter);
+            c.skillQuery=L"和心";c.populate();assert(c.art.talentOrder[c.skillIds.front()]==L"和心");
+            c.skillQuery.clear();s->inventory[10003]={Record::recruited,1};
+            c.act(Controls::setSkillSource+2);
+            assert(c.skillIds.size()==25);
+            for(auto i:c.skillIds)assert(!c.skillMatches[i].hasSource);
+            s->inventory.erase(10003);s->inventory.erase(10129);c.act(Controls::clearFilter);
+            std::cout<<"Skill source ranking, offline records, random skills and nested lookup return OK\n";
         }
         c.skillQuery=L"全体恢复";c.populate();
         assert(c.art.talentOrder.at(c.skillIds.front())==L"全体恢复" && c.skillMatches[c.skillIds.front()].count==3);
@@ -228,12 +334,35 @@ int main(){
         c.act(Controls::filter);assert(c.filterOpen);
         c.act(Controls::setRank+8);assert(!c.ids.empty());
         c.act(Controls::setFamily+2);
-        c.act(Controls::setSort+3);
         render(L"build/dex-filter.png");
-        c.act(Controls::clearFilter);c.act(Controls::filter);assert(!c.filterOpen && c.ids.size()==580);
+        press(385,155);assert(c.sortOpen && !c.filterOpen);
+        press(535,314);assert(!c.sortOpen && c.sortMode==3 && c.activeDexFilters()==2);
+        press(265,155);press(520,520);press(744,520);
+        assert(!c.filterOpen && !c.activeDexFilters() && c.sortMode==3 && c.ids.size()==580);
+        render(L"build/dex-attack.png");
+        press(385,155);render(L"build/dex-sort.png");
+        for(size_t k=0;k<c.statLeaders.size();++k)assert(c.statLeaders[k].cap==c.art.maxCap[k]);
+        c.query=L"No.001";c.populate();
+        for(const auto& leader:c.statLeaders)assert(leader.id==10003 && leader.ties==1);
+        c.query.clear();c.populate();
+        press(265,155);assert(!c.sortOpen && c.filterOpen);press(265,155);
+        for(int k=1;k<=6;++k){
+            c.act(Controls::setSort+k);
+            assert(std::is_sorted(c.ids.begin(),c.ids.end(),[&](Species a,Species b){
+                return c.art.profiles.at(a).cap[k-1]>c.art.profiles.at(b).cap[k-1];
+            }));
+        }
+        s->inventory[10129]={Record::recruited,1};c.act(Controls::setSort+Controls::dexRanch);
+        assert(c.ids.front()==10129 && c.ids[1]==10003);
+        s->inventory.erase(10129);c.act(Controls::setSort);
+        assert(c.ids.front()==10003 && c.book.entries.at(c.ids.front()).number==L"001");
+        assert(std::is_sorted(c.ids.begin(),c.ids.end(),[&](Species a,Species b){
+            return c.book.entries.at(a).number<c.book.entries.at(b).number;
+        }));
+        std::cout<<"Independent monster and skill sorting, move costs, keyboard and catalog numbers OK\n";
         c.previewId=10003;
-        c.selectRow(2);assert(c.locked && c.previewId==10003);
-        c.selectRow(2);assert(!c.locked);
+        c.selectRow(0);assert(c.locked && c.previewId==10003);
+        c.selectRow(0);assert(!c.locked);
         render(L"build/dex.png");
         assert(!c.art.traitDesc.empty() && c.art.innateSkill.size()==580 && !c.art.talentInfo.empty());
         c.hoverTrait=L"电击秘诀";render(L"build/trait-tip.png");c.hoverTrait.clear();
@@ -275,6 +404,7 @@ int main(){
         press(720,525);assert(!c.pins.hasSkill(L"史莱姆源力"));
         std::filesystem::remove(root/L"skills.txt");
         press(560,525);assert(c.tab==Controls::dex && c.query==L"史莱姆源力" && c.ids.size()==2);
+        c.act(Controls::back);assert(c.query.empty() && c.previewId==10003 && c.infoMode==Controls::monsterSkills);
         c.query.clear();c.populate();c.previewId=10004;
         render(L"build/dex-evolution.png");
         c.art.hoverStep=c.art.stepAt(753,333);assert(c.art.hoverStep==6);
@@ -285,7 +415,8 @@ int main(){
         c.act(Controls::filter);c.previewId=10003;
         press(494,228);assert(c.infoMode==Controls::attributes);
         std::cout<<"Dex skill tab, random skills, owner lookup and wishlist OK\n";
-        for(Species id=10001;id<=10005;++id){
+        for(int row=0;row<Controls::perPage;++row){
+            auto id=c.ids[row];
             if(std::filesystem::exists(std::filesystem::path("build/wiki-icons")/(std::to_string(id-10000)+".png")))
                 assert(c.art.custom.at(id));
             else assert(c.art.wanted.contains(id) || c.art.custom.at(id));
@@ -310,6 +441,13 @@ int main(){
         auto child=c.book.entries.at(10003).children.front();
         press(751,318);assert(c.selected==child && c.pins.counts.empty());
         c.act(Controls::detail);assert(!c.selected && c.tab==Controls::dex);
+        assert(c.infoMode==Controls::uses && c.previewId==10003);
+        c.act(Controls::setFamily+1);c.act(Controls::setSort+3);
+        c.searchDex(L"电击秘诀");c.populate();
+        assert(!c.activeDexFilters() && std::find(c.ids.begin(),c.ids.end(),10003u)!=c.ids.end());
+        c.act(Controls::back);
+        assert(c.query==L"枯木地区 夜晚" && c.familyFilter==1 && c.sortMode==3);
+        c.act(Controls::clearFilter);
         c.query.clear();c.act(Controls::dex);
         c.act(Controls::detail,10317);
         assert(c.book.entries.at(10317).recipes[1].condition.find(L"+20")!=std::wstring::npos);
@@ -336,6 +474,8 @@ int main(){
         c.act(Controls::inc,10029);
         c.act(Controls::startBindSkill,10029);assert(c.tab==Controls::skills && c.bindMonster==10029);
         c.previewTalent(0,true);c.previewTalent(1,false);assert(c.previewSkill==0 && c.skillLocked);
+        c.act(Controls::searchSkillOwners);assert(!c.bindMonster && c.tab==Controls::dex);
+        c.act(Controls::back);assert(c.skillLocked && c.bindMonster==10029 && c.tab==Controls::skills);
         renderButtons();c.art.hoverStep=c.art.stepAt(538,240);assert(c.art.hoverStep==0);
         render(L"build/ability-loadout.png");
         c.skillQuery=L"娱乐家";c.populate();renderButtons();c.art.hoverStep=c.art.stepAt(741,294);
@@ -345,6 +485,40 @@ int main(){
         assert(c.filterOpen && c.skillIds.empty() && c.loadoutFilter==1 && c.wishlistFilter==0);
         c.act(Controls::filter);
         render(L"build/skill-bind-empty.png");
+        press(525,290);assert(!c.loadoutFilter);
+        for(int i=0;i<3;++i){
+            c.previewTalent(i,true);c.act(Controls::toggleSkillGoal);
+            assert(c.pins.hasMonsterSkill(10029,c.art.talentOrder[i]));
+        }
+        auto original=c.pins.monsterSkills.at(10029);
+        c.previewTalent(3,true);render(L"build/loadout-full.png");
+        press(756,160);assert(c.replacement==c.art.talentOrder[3]);
+        c.previewTalent(4,false);assert(c.previewSkill==3);
+        render(L"build/loadout-replace.png");
+        render(L"build/loadout-replace-small.png",.75f);
+        press(523,472);assert(c.replacement.empty() && original==c.pins.monsterSkills.at(10029));
+        press(755,161);press(630,340);
+        assert(c.replacement.empty() && c.pins.monsterSkills.at(10029).at(1)==c.art.talentOrder[3]);
+        press(553,592);assert(!c.lastWish && c.pins.monsterSkills.at(10029)==original);
+        c.act(Controls::finishBindSkill);c.act(Controls::goals);
+        c.act(Controls::prioritize,10029);c.act(Controls::remove,10029);
+        assert(!c.book.priority && !c.pins.monsterSkills.contains(10029) && c.canUndoWish());
+        render(L"build/wish-removed.png");
+        render(L"build/wish-removed-large.png",1.5f);
+        press(109,367);assert(c.tab==Controls::dex && c.query.empty() && c.ids.size()==580);
+        c.act(Controls::back);assert(c.tab==Controls::goals && c.canUndoWish());
+        press(559,591);
+        assert(c.book.priority==10029 && c.pins.counts.at(10029)==1 && c.pins.monsterSkills.at(10029)==original);
+        field::Pins fromDisk;fromDisk.load(root/L"targets.txt");fromDisk.loadSkills(root/L"skills.txt");
+        assert(fromDisk.counts==c.pins.counts && fromDisk.monsterSkills==c.pins.monsterSkills && !c.wishSaveError);
+        {int pref=0;Species restored=0;std::ifstream(root/L"route.ini")>>pref>>restored;assert(restored==10029);}
+        c.act(Controls::dec,10029);assert(c.pins.counts.empty());c.act(Controls::undoWish);
+        assert(c.pins.monsterSkills.at(10029)==original);
+        c.act(Controls::prioritize,10029);
+        c.act(Controls::dex);c.act(Controls::detail,10029);c.act(Controls::startBindSkill,10029);
+        for(int i=0;i<3;++i){c.previewTalent(i,true);c.act(Controls::toggleSkillGoal);}
+        assert(c.pins.monsterSkills.empty());
+        std::cout<<"Loadout replace, cancel, undo, removal, priority and persisted restore OK\n";
         c.act(Controls::finishBindSkill);assert(c.tab==Controls::dex && c.selected==10029 && !c.bindMonster);
         c.act(Controls::goals);render(L"build/goals.png");
         assert(c.art.custom.contains(10029));
@@ -352,6 +526,186 @@ int main(){
         assert(c.book.plan.steps.size()==1 && c.book.plan.used[10271]==2 && c.book.plan.missing.empty());
         render(L"build/routes.png");
         assert(c.book.nextAction.starts_with(L"亲代已齐"));
+        {
+            c.act(Controls::nearby);press(302,155);
+            assert(c.inRanch());
+            c.ranchQuery=L"#271";c.populate();
+            assert(c.ids==std::vector<Species>{10271});
+            press(330,217);
+            assert(c.book.reserve(10271)==1 && c.book.usable(10271,*s)==1 && s->lookup(10271).owned==2);
+            assert(!c.book.plan.missing.empty() && !c.book.nextAction.starts_with(L"亲代已齐"));
+            auto& pair=c.book.entries.at(10029).recipes[1];
+            assert(c.book.availability(pair,s.get())==L"还缺 1 只");
+            c.act(Controls::routes);c.act(Controls::selectRouteTarget,10029);
+            c.act(Controls::inspectRecipe,10029);c.act(Controls::chooseRecipe,1);c.act(Controls::detail);
+            render(L"build/ranch-route.png");
+            assert(std::count_if(c.hits.begin(),c.hits.end(),[](const Controls::Hit& hit){
+                return hit.action==Controls::jump && hit.id==10271;
+            })==2);
+            c.act(Controls::inspectRecipe,10029);c.act(Controls::chooseRecipe,1);c.act(Controls::detail);
+            auto displayStock=std::make_shared<Snapshot>(*s);
+            for(Species id:{10003u,10004u,10010u,10129u,10280u})displayStock->inventory[id]={Record::recruited,2};
+            c.frozen=displayStock;c.act(Controls::nearby);c.act(Controls::clearSearch);
+            assert(c.ids.size()==6);render(L"build/ranch.png");
+            press(399,540);assert(c.page==1);c.frozen=s;
+            press(389,154);assert(c.ranchView==Controls::showReserves && c.ids.size()==1);
+            press(330,217);c.act(Controls::reserveMore,10271);
+            assert(c.book.reserve(10271)==2 && c.book.availability(pair,s.get())==L"还缺 2 只");
+            Book restored;assert(restored.load("data") && restored.loadReserves(root));
+            assert(restored.reserves==c.book.reserves);
+            s->inventory[10271].owned=1;c.populate();
+            assert(c.book.usable(10271,*s)==0 && c.book.reserve(10271)==2);
+            s->inventory[10271].owned.reset();c.populate();
+            assert(c.ids.size()==1 && c.book.availability(pair,s.get())==L"牧场记录不全");
+            c.offline=true;render(L"build/ranch-reserved.png");
+            press(233,217);press(233,217);assert(c.ids.empty() && c.book.reserves.empty());
+            assert(restored.loadReserves(root) && restored.reserves.empty());
+            for(auto bad:{"DQM4-reserves-v1 2 10271 1","DQM4-reserves-v1 2 10271 1 10271 2",
+                          "DQM4-reserves-v1 1 10271 0","DQM4-reserves-v1 1 1 1","DQM4-reserves-v1 0 trailing"}){
+                std::ofstream(root/L"reserves.txt")<<bad;
+                assert(!restored.loadReserves(root) && restored.reserves.empty());
+            }
+            std::filesystem::remove(root/L"reserves.txt");
+            s->inventory[10271].owned=2;c.offline=false;c.act(Controls::showField);c.act(Controls::routes);
+            assert(c.book.plan.missing.empty() && c.book.nextAction.starts_with(L"亲代已齐"));
+            std::cout<<"Ranch search, reserve changes, repeated parents, unknown stock and persistence OK\n";
+        }
+        {
+            // Local profile save isolation + two individuals of the same species with different skills.
+            auto dual=std::make_shared<Snapshot>();
+            dual->inventory[10129]={Record::recruited,2}; // 妖精史莱姆 (innate: 全体恢复)
+            dual->inventory[10003]={Record::recruited,1}; // 史莱姆 (innate: 史莱姆源力)
+            c.frozen=dual;
+            c.act(Controls::nearby);c.act(Controls::showRanch);
+            assert(c.book.activeSlot==0 && c.book.units.empty());
+            // Without an active profile, species stock alone never counts as confirmed.
+            assert(c.book.confirmSkill(L"全体恢复",dual.get()).usableCount==0);
+            c.act(Controls::profileMenu);assert(c.profileOpen);
+            render(L"build/profile-picker.png");
+            c.act(Controls::setProfile+1);
+            assert(!c.profileOpen && c.book.activeSlot==1 && c.book.units.empty());
+            c.previewId=10129;c.act(Controls::monsterUnits);
+            assert(c.infoMode==Controls::monsterUnits);
+            // Individual #1: reserved, 主力, S, Lv 20, +25, 全体恢复 (SP 30)
+            c.act(Controls::unitAdd,10129);
+            assert(c.book.units.size()==1 && c.selectedUnit==1);
+            c.act(Controls::unitReserve);
+            c.act(Controls::unitParty);
+            c.act(Controls::unitSize);
+            c.act(Controls::unitLevelMore);c.act(Controls::unitLevelMore);
+            c.act(Controls::unitPlusMore);c.act(Controls::unitPlusMore);
+            c.act(Controls::unitAddInnate);
+            for(int k=0;k<4;++k)c.act(Controls::unitSkillSpMore,0); // -1 -> 0 -> 10 -> 20 -> 30
+            // Individual #2: unreserved, 暗之心 (SP 10) via skill picker
+            c.act(Controls::unitAdd,10129);
+            assert(c.book.units.size()==2 && c.selectedUnit==2);
+            c.act(Controls::unitPickSkill);
+            assert(c.tab==Controls::skills && c.bindUnit==2);
+            c.skillQuery=L"暗之心";c.populate();
+            assert(!c.skillIds.empty() && c.art.talentOrder.at(c.previewSkill)==L"暗之心");
+            c.act(Controls::toggleSkillGoal);
+            c.act(Controls::unitFinishSkill);
+            assert(c.infoMode==Controls::monsterUnits && c.bindUnit==0 && c.selectedUnit==2);
+            c.act(Controls::unitSkillSpMore,0);c.act(Controls::unitSkillSpMore,0); // -1 -> 0 -> 10
+            render(L"build/ranch-units.png");
+            // Verify same-species individuals are distinct and reserved individual is excluded from fodder.
+            assert(c.book.reserve(10129)==1 && c.book.usable(10129,*dual)==1);
+            auto confHeal=c.book.confirmSkill(L"全体恢复",dual.get());
+            assert(confHeal.usableCount==0 && confHeal.reservedCount==1);
+            auto confDark=c.book.confirmSkill(L"暗之心",dual.get());
+            assert(confDark.usableCount==1 && confDark.bestSp==10 && confDark.bestUid==2);
+            // Unreserve #1 -> 全体恢复 becomes confirmed & usable, ranks first in recommended/ranchFirst.
+            c.act(Controls::unitPrev);assert(c.selectedUnit==1);
+            c.act(Controls::unitReserve);
+            assert(c.book.reserve(10129)==0 && c.book.usable(10129,*dual)==2);
+            confHeal=c.book.confirmSkill(L"全体恢复",dual.get());
+            assert(confHeal.usableCount==1 && confHeal.bestSp==30 && confHeal.bestUid==1);
+            c.act(Controls::skills);c.skillQuery=L"群奶";c.skillSort=Controls::ranchFirst;c.populate();
+            assert(!c.skillIds.empty() && c.art.talentOrder.at(c.skillIds.front())==L"全体恢复");
+            assert(c.skillMatches.at(c.skillIds.front()).confirmed && c.skillMatches.at(c.skillIds.front()).confirmedSp==30);
+            // Snapshot reporting 0 owned prevents stale confirmed recommendation.
+            auto emptyDual=std::make_shared<Snapshot>(*dual);
+            emptyDual->inventory[10129].owned=0;
+            assert(c.book.confirmSkill(L"全体恢复",emptyDual.get()).usableCount==0);
+            // Switch to Profile 2: complete save isolation (no units, no reserves, no cross-save recommendation).
+            c.act(Controls::setProfile+2);
+            assert(c.book.activeSlot==2 && c.book.units.empty() && c.book.reserves.empty());
+            assert(c.book.confirmSkill(L"全体恢复",dual.get()).usableCount==0);
+            assert(c.book.confirmSkill(L"暗之心",dual.get()).usableCount==0);
+            // Switch back to Profile 1 and verify full persistence across restart.
+            c.act(Controls::setProfile+1);
+            assert(c.book.units.size()==2 && c.book.units[0].level==20 && c.book.units[0].plus==25);
+            assert(c.book.units[0].party==1 && c.book.units[0].size==1 && c.book.units[0].skillSp(L"全体恢复")==30);
+            assert(c.book.units[1].skillSp(L"暗之心")==10);
+            Book reloaded;assert(reloaded.load("data") && reloaded.loadProfile(root));
+            assert(reloaded.activeSlot==1 && reloaded.units==c.book.units);
+            // Corrupted profile file is rejected cleanly.
+            for(auto bad:{"BAD-HEADER\n","DQM4-profile-data-v1\nUNIT 1 10129 9 0 -1 -1 0 0\n",
+                          "DQM4-profile-data-v1\nUNIT 1 10129 0 0 0 -1 0 0\n",
+                          "DQM4-profile-data-v1\nUNIT 1 10129 0 0 -1 -1 0 1 \"暗之心\" 999\n",
+                          "DQM4-profile-data-v1\nRESERVE 10129 0\n"}){
+                std::ofstream(root/L"profile-1.txt")<<bad;
+                assert(!reloaded.loadSlot(root,1,[&](Species id){return reloaded.entries.contains(id);},reloaded.entries.size()));
+                assert(reloaded.units.empty() && reloaded.reserves.empty());
+            }
+            // Restore clean slot 0 for subsequent tests.
+            c.act(Controls::setProfile+0);
+            std::filesystem::remove(root/L"profile.ini");
+            std::filesystem::remove(root/L"profile-1.txt");
+            std::filesystem::remove(root/L"profile-2.txt");
+            // Auto-detected live save identity & live ranch individual sync + per-UID reserve isolation.
+            {
+                auto liveFrame=std::make_unique<dqm4::v1::ranch::Frame>();
+                liveFrame->save.valid=1;
+                liveFrame->save.playSeconds=15800;
+                strcpy_s(liveFrame->save.slotName,"default_slot");
+                strcpy_s(liveFrame->save.protagonist,"\xE7\x9A\xAE\xE8\x90\xA8\xE7\xBD\x97"); // 皮萨罗
+                liveFrame->save.saveHash=dqm4::v1::ranch::fnv1a64("76561198104094054|default_slot|p1");
+                liveFrame->skillCount=30;
+                strcpy_s(liveFrame->skillNames[6],"\xE5\x85\xA8\xE4\xBD\x93\xE6\x81\xA2\xE5\xA4\x8D"); // 全体恢复
+                strcpy_s(liveFrame->skillNames[16],"\xE6\x9A\x97\xE4\xB9\x8B\xE5\xBF\x83"); // 暗之心
+                liveFrame->count=2;
+                c.book.aliases[226]=10129; // map raw 226 -> 妖精史莱姆
+                liveFrame->units[0]={3,226,1,1,8,0,8,{6,-1,-1},{30,-1,-1},"unitA"};
+                liveFrame->units[1]={6,226,3,1,5,0,12,{16,-1,-1},{10,-1,-1},"unitB"};
+                bool loadErr=false;
+                assert(c.book.syncLive(root,*liveFrame,loadErr) && !loadErr);
+                assert(c.book.autoSaveHash==liveFrame->save.saveHash && c.book.liveRanch && c.book.units.size()==2);
+                assert(c.book.confirmSkill(L"全体恢复",dual.get()).usableCount==1 && c.book.confirmSkill(L"全体恢复",dual.get()).bestSp==30);
+                // Toggle reserve on live unit #3 -> persists as RESERVE_UNIT 3 10129, excludes #3 from fodder.
+                c.previewId=10129;c.selectedUnit=3;c.act(Controls::monsterUnits);
+                render(L"build/ranch-live-units.png");
+                c.act(Controls::unitReserve);
+                assert(c.book.reserve(10129)==1 && c.book.usable(10129,*dual)==1);
+                assert(c.book.confirmSkill(L"全体恢复",dual.get()).usableCount==0 && c.book.confirmSkill(L"全体恢复",dual.get()).reservedCount==1);
+                assert(c.book.confirmSkill(L"暗之心",dual.get()).usableCount==1);
+                // Reload from disk on same saveHash -> RESERVE_UNIT 3 10129 re-applies cleanly!
+                Book autoRestored;assert(autoRestored.load("data") && autoRestored.loadProfile(root));
+                autoRestored.aliases[226]=10129;
+                assert(autoRestored.autoSaveHash==liveFrame->save.saveHash && autoRestored.reservedUnitKeys.at(3)==10129);
+                assert(autoRestored.syncLive(root,*liveFrame,loadErr) && !loadErr && autoRestored.units[0].reserved && !autoRestored.units[1].reserved);
+                // If UID 3 now belongs to a DIFFERENT species (e.g. new game), RESERVE_UNIT does NOT falsely reserve it!
+                autoRestored.aliases[158]=10003;
+                liveFrame->units[0].rawSpecies=158;
+                assert(autoRestored.syncLive(root,*liveFrame,loadErr) && !loadErr && !autoRestored.units[0].reserved);
+                // Switching to a second auto save hash isolates completely!
+                liveFrame->units[0].rawSpecies=226;
+                liveFrame->save.saveHash=dqm4::v1::ranch::fnv1a64("other|default_slot|p2");
+                strcpy_s(liveFrame->save.protagonist,"SaveB");
+                assert(c.book.syncLive(root,*liveFrame,loadErr) && !loadErr);
+                assert(c.book.reservedUnitKeys.empty() && c.book.reserve(10129)==0);
+                auto h1=c.book.hexHash(dqm4::v1::ranch::fnv1a64("76561198104094054|default_slot|p1"));
+                auto h2=c.book.hexHash(liveFrame->save.saveHash);
+                c.act(Controls::setProfile+0);
+                std::filesystem::remove(root/L"profile.ini");
+                std::filesystem::remove(root/(L"save-"+h1+L".txt"));
+                std::filesystem::remove(root/(L"save-"+h2+L".txt"));
+                c.book.aliases.clear();
+            }
+            c.skillQuery.clear();c.skillSort=Controls::recommended;
+            c.frozen=s;c.act(Controls::routes);
+            std::cout<<"Local profile isolation, auto save sync, individual confirmation, SP ranking and persistence OK\n";
+        }
         c.act(Controls::inspectRecipe,10029);c.act(Controls::chooseRecipe,0);
         assert(c.book.chosen.at(10029)==0 && !c.book.plan.missing.empty());
         assert(c.book.availability(c.book.entries.at(10029).recipes[1],s.get()).starts_with(L"亲代已齐"));
@@ -371,13 +725,35 @@ int main(){
         assert(c.book.plan.used[10004]==1 && c.book.plan.missing[10004]==1);
         c.act(Controls::prioritize,10294);
         assert(c.book.lines.front().starts_with(L"优先") && c.book.plan.used[10004]==1);
-        c.act(Controls::prefer);assert(c.book.preference==1);
+        c.act(Controls::prefer);assert(c.preferenceOpen && c.book.preference==0);
+        render(L"build/route-preference.png");
+        press(538,279);assert(!c.preferenceOpen && c.book.preference==1);
         Snapshot sample{};
         for(auto& [id,e]:c.book.entries)sample.inventory[id]={Record::unseen,0};
         field::Pins familyGoal;familyGoal.counts[10004]=1;
         c.book.dirty=true;c.book.refresh(sample,familyGoal);
         assert(c.book.plan.families.at("demon")==1 && c.book.plan.families.at("dragon")==1);
         assert(!c.book.plan.actions.at(0).stocked);
+        {
+            auto held=std::make_shared<Snapshot>(sample);
+            for(Species id:{10008u,10010u})held->inventory[id]={Record::recruited,1};
+            auto& book=c.book;
+            book.reserves[10008]=1;book.dirty=true;book.refresh(*held,familyGoal);
+            assert(book.plan.families.at("demon")==1 && !book.plan.families.contains("dragon"));
+            assert(book.availability(book.entries.at(10004).recipes.front(),held.get())==L"还缺 1 只");
+            held->inventory[10008].owned=2;book.refresh(*held,familyGoal);
+            assert(book.plan.families.empty() && book.plan.actions.at(0).stocked);
+            field::Pins goals;goals.counts={{10004,1},{10008,1}};
+            held->inventory[10004]={Record::recruited,1};held->inventory[10005]={Record::recruited,1};
+            held->inventory[10008]={Record::unseen,0};book.reserves={{10004,1}};
+            book.chosen[10008]=0;book.preference=3;book.dirty=true;book.refresh(*held,goals);
+            assert(book.plan.missing.at(10004)==1 && book.plan.used.at(10004)==1);
+            assert(field::Field({dqm4::v1::Status::ready,held}).shortage(10004,book.needs)==1);
+            held->inventory[10004].owned=2;book.refresh(*held,goals);
+            assert(book.plan.missing.empty() && book.plan.used.at(10004)==2);
+            book.chosen.erase(10008);book.reserves.clear();book.dirty=true;
+            std::cout<<"Protected family materials, overlapping collection goals and field shortage OK\n";
+        }
         std::cout<<"Recipe selection, repeated-parent counts and family needs OK\n";
         field::Pins hunt;hunt.counts[10004]=1;
         c.book.preference=3;c.book.dirty=true;c.book.refresh(sample,hunt);
@@ -476,6 +852,19 @@ int main(){
             c.goalsMode=0;c.act(Controls::goals);render(L"build/goals_build.png");
             c.act(Controls::startBindSkill,10004);c.act(Controls::finishBindSkill);
             assert(c.tab==Controls::goals && !c.selected && c.previewId==10004);
+            c.act(Controls::goalsSubTab,1);
+            c.act(Controls::removeSkillGoal,0);assert(c.pins.skills.empty());
+            c.act(Controls::undoWish);assert(c.pins.skills==reloaded.skills);
+            c.previewTalent(c.previewSkill,true);
+            c.act(Controls::viewSkillRoute,0);
+            assert(c.tab==Controls::routes && c.treeView && c.routeSkillIdx==0);
+            press(80,592);
+            assert(c.tab==Controls::goals && c.goalsMode==1 && c.skillLocked);
+            c.act(Controls::goalsSubTab,0);
+            c.act(Controls::startBindSkill,10004);c.act(Controls::jump,10004);
+            c.act(Controls::remove,10004);c.act(Controls::back);
+            assert(c.tab==Controls::goals && !c.bindMonster && c.history.empty() && !c.pins.counts.contains(10004));
+            c.pins=reloaded;c.book.dirty=true;
             c.act(Controls::routes);c.treeView=false;c.act(Controls::selectRouteSkill,0);
             assert(c.treeView && c.routeSkillIdx==0);render(L"build/skill_tree.png");
             size_t allRows=c.routeRowMap.size();

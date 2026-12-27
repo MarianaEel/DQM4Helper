@@ -114,19 +114,31 @@ sealed partial class Journal : Form {
             gameRunning=GameId()!=0;
             Guide();
             string goals=At(@"build\targets.txt"),skillGoals=At(@"build\skills.txt"),stock=At(@"build\ranch.txt");
+            string profFile=At(@"build\profile.ini");
+            if(File.Exists(profFile)){
+                string[] pf=File.ReadAllText(profFile).Trim().Split(new[]{' ','\t','\r','\n'},StringSplitOptions.RemoveEmptyEntries);
+                if(pf.Length>=2 && pf[0]=="DQM4-profile-v1" && (pf[1]=="1" || pf[1]=="2" || pf[1]=="3"))
+                    stock=At(@"build\ranch-"+pf[1]+".txt");
+                else if(pf.Length>=3 && pf[0]=="DQM4-profile-v2" && pf[1]=="auto" && pf[2].Length==16)
+                    stock=At(@"build\ranch-save-"+pf[2]+".txt");
+            }
+            if(!File.Exists(stock))stock=At(@"build\ranch.txt");
             int n=File.Exists(goals)?File.ReadAllLines(goals).Length:0;
             if(File.Exists(skillGoals))foreach(string sl in File.ReadAllLines(skillGoals))if(sl.StartsWith("SKILL "))n++;
             string progress="牧场等待首次同步";
             if(File.Exists(stock)){
                 string[] rows=File.ReadAllLines(stock);
-                int caught=0,known=0,total;
-                if(rows.Length>1 && rows[0].StartsWith("DQM4-26482399 ") && rows[0].Split(' ').Length==7 && Int32.TryParse(rows[0].Split(' ')[6],out total) && total==rows.Length-1){
-                    for(int i=1;i<rows.Length;i++){
+                int caught=0,known=0,total=0,units=0;
+                if(rows.Length>1 && rows[0].StartsWith("DQM4-26482399 ") && rows[0].Split(' ').Length==7 && Int32.TryParse(rows[0].Split(' ')[6],out total) && total>=1 && total<=rows.Length-1){
+                    for(int i=1;i<=total;i++){
                         string[] parts=rows[i].Split(' ');
                         if(parts.Length!=3 || parts[1]=="0")continue;
                         known++;if(parts[1]=="3")caught++;
                     }
-                    progress="快照已收集 "+caught+" 种    /    已核对 "+known+" 种";
+                    if(rows.Length>total+1 && rows[total+1].StartsWith("UNITS ")){
+                        Int32.TryParse(rows[total+1].Substring(6).Trim(),out units);
+                    }
+                    progress=units>0?"快照已收集 "+caught+" 种    /    已同步 "+units+" 只个体":"快照已收集 "+caught+" 种    /    已核对 "+known+" 种";
                 }else progress="等待更新牧场快照";
             }
             summary.Text="愿望 "+n+" 项     /     "+progress;

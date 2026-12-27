@@ -54,6 +54,13 @@ struct Profiles {
     struct Ability {
         std::wstring kind,target,cost,description;
         std::set<std::wstring> tags;
+        // Fractions, "全部 MP" and passives cannot be compared as fixed costs.
+        int fixedMp()const{
+            if(cost==L"不耗 MP")return 0;
+            if(!cost.ends_with(L" MP") || cost.size()<=3 || cost.size()>12 ||
+               cost.find_first_not_of(L"0123456789")!=cost.size()-3)return INT_MAX;
+            return _wtoi(cost.c_str());
+        }
     };
     std::set<std::wstring> effectTags;
     std::map<std::wstring,Ability> abilities;

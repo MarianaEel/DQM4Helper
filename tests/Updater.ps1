@@ -28,6 +28,10 @@ function Test-File([string]$name,[string]$value){
 function Test-Original {
     Test-File '原野手记.exe' 'old'
     Test-File 'build/skills.txt' 'user'
+    Test-File 'build/reserves.txt' 'user'
+    Test-File 'build/profile.ini' 'user'
+    Test-File 'build/profile-1.txt' 'user'
+    Test-File 'build/save-0123456789abcdef.txt' 'user'
     Test-File 'build/field/THIRD_PARTY_LICENSES.txt' 'old'
     if([IO.File]::Exists((Join-Path $dst 'README.md'))){throw 'Partial install'}
     if([IO.Directory]::GetDirectories($dst,'.update-*').Length){throw 'Stale transaction'}
@@ -38,6 +42,10 @@ try{
         [IO.File]::WriteAllText((Join-Path $dst $file),'old')
     }
     [IO.File]::WriteAllText((Join-Path $dst 'build/skills.txt'),'user')
+    [IO.File]::WriteAllText((Join-Path $dst 'build/reserves.txt'),'user')
+    [IO.File]::WriteAllText((Join-Path $dst 'build/profile.ini'),'user')
+    [IO.File]::WriteAllText((Join-Path $dst 'build/profile-1.txt'),'user')
+    [IO.File]::WriteAllText((Join-Path $dst 'build/save-0123456789abcdef.txt'),'user')
     $preferences='build/start-minimized.flag','build/close-to-tray.flag','build/follow-steam.flag'
     foreach($pref in $preferences){[IO.File]::WriteAllText((Join-Path $dst $pref),'1')}
     $version=[UpdatePackage]::Version
@@ -45,7 +53,7 @@ try{
     if($metadata.ProductVersion -cne $version -or $metadata.FileVersion -ne ($version.Substring(1)+'.0')){throw 'Launcher version mismatch'}
     $name=[UpdatePackage]::ZipName($version)
     Test-Rejected { [UpdatePackage]::ZipName('v1.0.0/other') }
-    foreach($bad in @(@($files[0]),($files+'../outside'),($files+'build/skills.txt'),($files+$files[0]))){
+    foreach($bad in @(@($files[0]),($files+'../outside'),($files+'build/skills.txt'),($files+'build/reserves.txt'),($files+'build/profile.ini'),($files+'build/profile-1.txt'),($files+$files[0]))){
         $hash=Write-Fixture $bad
         Test-Rejected { [UpdatePackage]::Verify($zip,$hash) }
         [IO.File]::Delete($zip)
@@ -70,6 +78,10 @@ try{
     [UpdatePackage]::Install($dst,$zip,$hash,$null)
     foreach($file in $files){Test-File $file 'new'}
     Test-File 'build/skills.txt' 'user'
+    Test-File 'build/reserves.txt' 'user'
+    Test-File 'build/profile.ini' 'user'
+    Test-File 'build/profile-1.txt' 'user'
+    Test-File 'build/save-0123456789abcdef.txt' 'user'
     foreach($pref in $preferences){Test-File $pref '1'}
     if($Package){
         $path=(Resolve-Path -LiteralPath $Package).Path
@@ -78,6 +90,7 @@ try{
         [UpdatePackage]::Verify($path,$digest)
         [UpdatePackage]::Install($dst,$path,$digest,$null)
         Test-File 'build/skills.txt' 'user'
+        Test-File 'build/reserves.txt' 'user'
         foreach($pref in $preferences){Test-File $pref '1'}
         foreach($file in '原野手记.exe','data/skill_sources.tsv','data/ability_effects.tsv','build/DQM4-Overlay.exe'){
             if((Get-FileHash -LiteralPath (Join-Path $dst $file)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $root $file)).Hash){

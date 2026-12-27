@@ -1,6 +1,7 @@
 // DQM4 Companion integration with Flat World v4.3.0's existing field callbacks.
 // Game thread only. No renderer, settings menu, writes to game properties or save files.
 #include "retail_bridge.hpp"
+#include "ranch_query.hpp"
 #include "../include/dqm4/catalog.hpp"
 namespace companion {
 using namespace dqm4::internal;
@@ -115,14 +116,17 @@ static void publish(const OverlayCamera& cam,std::span<const OverlayMonsterInfo>
         for(auto& [id,row]:stock)if(!meta.valid.contains(id))meta.extra.emplace(id,row);
     }
     if(fieldActive){
+        Snapshot stamp{meta.session,meta.sequence,true,{},{},meta.origin};
         try {
             auto batch=scene::scan.capture(cam,meta.width,meta.height);
             if(batch.scope){
                 static treasure::Source source;
-                Snapshot stamp{meta.session,meta.sequence,true,{},{},meta.origin};
                 source.send(stamp,batch.scope,batch.items,scene::scan.info);
             }
         }catch(...){scene::scan.scanned=false;}
+        try {
+            ranch_query::publish(stamp);
+        }catch(...){}
     }
     host->frame(meta,cam,actors);
 }
