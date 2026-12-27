@@ -1,4 +1,4 @@
-# DQM4 原野手记 v0.21.1
+# DQM4 原野手记 v0.21.2
 
 [![Windows 构建与测试](https://github.com/MarianaEel/DQM4Helper/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/MarianaEel/DQM4Helper/actions/workflows/windows.yml) · [下载最新版](https://github.com/MarianaEel/DQM4Helper/releases) · [详细说明](原野测试说明.md) · [反馈问题](https://github.com/MarianaEel/DQM4Helper/issues/new/choose)
 
@@ -15,7 +15,7 @@
 - **配招和技能树**：在「技能」页把想学的技能加入愿望单，也可以为每只目标怪物挑选最多 3 项技能。在「路线」页展开前置，优先推荐已有素材，再考虑原野地点和阶级。
 - **愿望单 & 配种路线**：把想合的怪加进愿望单，自动算亲本缺口、固定配方和四祖路线。
 - **我的牧场**：离线打开「我的牧场」，游戏内按 F10 进入「附近 → 牧场」。连接游戏后自动识别当前存档，识别中断时暂停同步与快照写入。识别成功后实时同步牧场全部个体的队伍位置、等级、尺寸、加值、已学技能与已投入 SP，并落盘供离线规划使用；支持按物种或单只个体设置「保留」，排除在亲代用料之外。离线也可切换本地档案（档案 1–3）手动确认个体。
-- **原野高亮**：进游戏按 **F10** 打开菜单。原野上直接标出**缺的材料（金）**、**未收集的怪（紫）**、**已够数量（绿）**，省得反复切图鉴。
+- **原野显示**　按 **F10 → 附近 → 原野** 切换模式。智能精简默认隐藏普通怪物和已满足目标，同种只标一只。按住 **F8** 临时展开，松开恢复。打开 **设置 → 分类设置**，可分别调整怪物、树根、花、容器和清单的大小、内容与透明度。
 - **小徽章 & 生命树**：内置 36 条小徽章线索；原野实时标记未浇水的**生命树之根（青绿）**和**生命树之花（樱粉）**（浇水后自动消失），以及可调查的徽章容器。
 - **地面曲率调节**：在 F10「设置」里可通过滑块自由调整原野地面弯曲程度（0% 平坦 ~ 默认），拖动实时生效、无需重启游戏。
 
@@ -58,8 +58,8 @@ $env:DQM4_PUBLIC_BUILD='1'
 .\build.cmd
 .\tests\Artwork.ps1
 .\tests\Updater.ps1
-python tools/package.py v0.21.1
-.\tests\Updater.ps1 -Package .\dist\DQM4Helper-v0.21.1-win-x64.zip
+python tools/package.py v0.21.2
+.\tests\Updater.ps1 -Package .\dist\DQM4Helper-v0.21.2-win-x64.zip
 ```
 
 更多细节见 [CONTRIBUTING.md](CONTRIBUTING.md) 和 [API.md](API.md)。

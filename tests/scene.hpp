@@ -81,6 +81,59 @@ struct Field {
     }
 };
 inline void testLoot(){
+    for(auto kind:{Kind::root,Kind::flower}){
+        PlantMarkers plants;
+        Sample unwatered{11,kind,0,true,1000,200,10,{}};
+        auto visible=[&](){std::vector<Sample> items;plants.append(items);return items.size();};
+        plants.beginFrame(true);
+        plants.observe(unwatered,true,false);
+        plants.observe(unwatered,true,false);
+        assert(visible()==1);
+        plants.beginFrame(false);
+        plants.observe(unwatered,true,true);
+        assert(!visible());
+        plants.beginFrame(false);
+        plants.observe(unwatered,true,false);
+        assert(visible()==1);
+        Sample watered=unwatered;watered.id=12;
+        plants.observe(watered,false,true);
+        assert(!visible());
+        plants.beginFrame(false);
+        plants.observe(unwatered,true,false);
+        assert(!visible());
+        auto nearby=unwatered;nearby.x+=500;
+        plants.observe(nearby,true,false);
+        assert(visible()==1);
+        plants.beginFrame(true);
+        plants.observe(unwatered,true,false);
+        assert(visible()==1);
+    }
+    std::cout<<"Roots and flowers: transition, completed twin, stale copy and world reset OK\n";
+    for(auto kind:{Kind::root,Kind::flower}){
+        Field f;
+        Blob plantType,type,component,before,after,plant;
+        plantType.init(L"FieldPlantBase",f.actor.data);
+        f.column(plantType,L"_mesh_01",0x250,8);
+        f.column(plantType,L"_mesh_02",0x258,8);
+        type.init(kind==Kind::root?L"FieldCampRoot":L"FieldFlower",plantType.data);
+        component.init(L"SceneComponent");f.column(component,L"bVisible",0x120,1);
+        before.put(0x10,component.data);after.put(0x10,component.data);
+        before.put(0x120,1);after.put(0x120,0);
+        plant.put(0x10,type.data);plant.put(0x20,f.level.data);plant.put(0x1b8,f.pos);
+        plant.put(0x250,before.data);plant.put(0x258,after.data);
+        slots[3]={plant.data,1};
+        Scan local;
+        local.begin();local.observe(plant.data,type.data,3,1);local.finish();local.camera=f.camera.data;
+        OverlayCamera camera{};camera.valid=true;
+        auto objects=[&](){return local.capture(camera,1920,1080).items;};
+        auto initial=objects();
+        assert(initial.size()==1 && initial.front().kind==kind && initial.front().meters==10);
+        after.put(0x120,1);assert(objects().empty());
+        before.put(0x120,0);assert(objects().empty());
+        after.put(0x120,0);before.put(0x120,1);assert(objects().empty());
+        local.currentWorld=nullptr;assert(objects().size()==1);
+        ++slots[3].serial;assert(objects().empty());
+    }
     assert(!supported());
     assert(checkedRoll(true,false,true,0,1).roll==0);
     assert(checkedRoll(true,false,false,0,1).roll<0);

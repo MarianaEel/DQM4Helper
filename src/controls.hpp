@@ -1,5 +1,5 @@
 #pragma once
-#include "surface.hpp"
+#include "field_display.hpp"
 #include "pins.hpp"
 #include <windowsx.h>
 #include <array>
@@ -7,32 +7,6 @@
 #include "bestiary.hpp"
 namespace hud {
 using namespace dqm4::v1;
-struct Options {
-    int mode=0, size=1, opacity=2, side=1, curvePct=100;
-    bool list=true, enabled=true;
-    float panelZoom=0.f; // 0 = auto (DPI), >0 = user-dragged scale (0.65..2.4)
-    void load(const std::filesystem::path& file){
-        Options candidate;
-        std::ifstream in(file);
-        if(in>>candidate.mode>>candidate.size>>candidate.opacity>>candidate.side>>candidate.list
-           && unsigned(candidate.mode)<3 && unsigned(candidate.size)<3 && unsigned(candidate.opacity)<3
-           && unsigned(candidate.side)<2){
-            bool value;
-            if(in>>value)candidate.enabled=value;
-            int curve=100;
-            if(in>>curve && curve>=0 && curve<=100)candidate.curvePct=curve;
-            float pz=0.f;
-            if(in>>pz && pz>=0.65f && pz<=2.4f)candidate.panelZoom=pz;
-            *this=candidate;
-        }
-    }
-    bool save(const std::filesystem::path& file) const {
-        std::ofstream out(file);
-        out<<mode<<" "<<size<<" "<<opacity<<" "<<side<<" "<<list<<" "<<enabled<<" "<<curvePct<<" "<<panelZoom<<"\n";
-        out.close();return bool(out);
-    }
-};
-
 // Only navigation state is reversible. Inventory, wishes and recipe edits stay live.
 struct JournalPage {
     enum {close=1,nearby,dex,skills,goals,routes,medals,settings,prev,next,mode=11,size=20,alpha=30,side=40,list=50,display,flatWorldToggle,
@@ -45,7 +19,8 @@ struct JournalPage {
           showField=250,showRanch,showReserves,reserveLess,reserveMore,
           profileMenu=260,setProfile=261,monsterUnits=266,unitAdd=267,unitRemove=268,unitPrev=269,unitNext=270,
           unitReserve=271,unitParty=272,unitSize=273,unitLevelMore=274,unitLevelLess=275,unitPlusMore=276,unitPlusLess=277,
-          unitAddInnate=278,unitPickSkill=279,unitFinishSkill=280,unitSkillSpLess=281,unitSkillSpMore=282,unitSkillRemove=283};
+          unitAddInnate=278,unitPickSkill=279,unitFinishSkill=280,unitSkillSpLess=281,unitSkillSpMore=282,unitSkillRemove=283,
+          editTags=300,editTag,tagFormat,tagSize,tagOpacity,restoreTag,limitTags,mergeTags,rankTags,peekKey,quickMode};
     static_assert(setSkillSource+5<=setSkillState && setSkillState+3<=setSpotSource);
     int tab=nearby,page=0;
     Species selected=0,previewId=0,infoId=0,bindMonster=0;
@@ -83,6 +58,8 @@ struct Controls : JournalPage {
     std::function<void(int)> onProfileChanged;
     static constexpr const wchar_t* prefs[]={L"均衡",L"少配种",L"少招募",L"优先驯服"};
     Options opts;
+    bool editLabels=false,quickOpen=false;
+    Tag currentTag=Tag::material;
     HANDLE flatMap=nullptr;
     volatile uint32_t* flatView=nullptr;
     bool draggingCurve=false;
@@ -469,7 +446,7 @@ struct Controls : JournalPage {
     std::map<Species,std::string> names;
     float zoom=1;
     bool opened() const { return hwnd && IsWindowVisible(hwnd) && !IsIconic(hwnd); }
-    bool choosingOption()const{return filterOpen || sortOpen || preferenceOpen || profileOpen || !replacement.empty();}
+    bool choosingOption()const{return quickOpen || filterOpen || sortOpen || preferenceOpen || profileOpen || !replacement.empty();}
     bool canUndoWish()const{
         return lastWish && !choosingOption() && (tab==goals ||
                (lastWish->fromTab==tab && lastWish->fromBuild==bindMonster && !bindUnit));
@@ -677,7 +654,7 @@ struct Controls : JournalPage {
     }
     void show(HWND owner,std::shared_ptr<const Snapshot> snapshot){
         cursor=-1;
-        preferenceOpen=false;profileOpen=false;replacement.clear();lastWish.reset();
+        preferenceOpen=false;profileOpen=false;quickOpen=false;editLabels=false;replacement.clear();lastWish.reset();
         selected=0;history.clear();bindMonster=0;bindUnit=0;selectedUnit=0;infoPage=0;previewId=0;locked=skillLocked=filterOpen=sortOpen=false;
         game=owner;frozen=std::move(snapshot);hover=-1;page=0;
         if(!offline && !frozen && tab==nearby)tab=dex;
@@ -713,6 +690,8 @@ struct Controls : JournalPage {
     }
     void act(int action,Species id=0){
         art.hoverStep=-1;
+        if(action!=quickMode)quickOpen=false;
+        if(action>=nearby && action<=settings)editLabels=false;
         if(action!=prefer)preferenceOpen=false;
         if(action!=profileMenu)profileOpen=false;
         if(action!=replaceSlot)replacement.clear();
@@ -965,16 +944,29 @@ struct Controls : JournalPage {
         }
         if(action==prev)--page;
         if(action==next)++page;
-        if(action>=mode && action<=reset){
+        if(action==quickMode){quickOpen=!quickOpen;cursor=-1;}
+        if(action==editTags){editLabels=!editLabels;cursor=-1;}
+        if(action==editTag && id<tagCount)currentTag=Tag(id);
+        if((action>=mode && action<=reset) || (action>=tagFormat && action<=peekKey)){
             bool resized=false;
-            if(action==reset){opts={};resized=true;}
+            auto& choice=opts.styles[int(currentTag)];
+            if(action==tagFormat && id<=(currentTag==Tag::checklist?2u:3u))choice.format=int(id);
+            else if(action==tagSize && id<3)choice.size=int(id);
+            else if(action==tagOpacity && id<3)choice.opacity=int(id);
+            else if(action==restoreTag)choice={};
+            else if(action==limitTags && id<std::size(Options::limits))opts.cap=int(id);
+            else if(action==mergeTags)opts.merge=!opts.merge;
+            else if(action==rankTags)opts.rank=!opts.rank;
+            else if(action==peekKey && id<std::size(Options::keys))opts.key=int(id);
+            else if(action==reset){opts={};resized=true;medalFocus=false;}
             else if(action==flatWorldToggle)opts.curvePct=opts.curvePct==0?100:0;
             else if(action==display)opts.enabled=!opts.enabled;
             else if(action==list)opts.list=!opts.list;
+            else if(action>reset)return;
             else if(action>=side)opts.side=action-side;
             else if(action>=alpha)opts.opacity=action-alpha;
             else if(action>=size)opts.size=action-size;
-            else opts.mode=action-mode;
+            else {opts.mode=action-mode;medalFocus=false;cursor=-1;}
             publishFlat();
             if(resized && opened())applyWindowZoom(game,false);
             saveError=!opts.save(directory/L"display.ini");
@@ -1001,16 +993,16 @@ struct Controls : JournalPage {
         constexpr int first=8;
         const int end=int(hits.size());
         if(end<=first)return;
-        if(sortOpen || preferenceOpen || profileOpen || !replacement.empty()){
-            const int choice=sortOpen?setSort:preferenceOpen?setPreference:profileOpen?setProfile:replaceSlot;
-            const int count=sortOpen?orderCount():profileOpen?(RanchProfile::maxSlots+1):4;
+        if(quickOpen || sortOpen || preferenceOpen || profileOpen || !replacement.empty()){
+            const int choice=quickOpen?mode:sortOpen?setSort:preferenceOpen?setPreference:profileOpen?setProfile:replaceSlot;
+            const int count=quickOpen?6:sortOpen?orderCount():profileOpen?(RanchProfile::maxSlots+1):4;
             int option=-1;
             if(cursor>=first && cursor<end){
                 const auto& item=hits[cursor];
                 if(!replacement.empty())option=item.action==replaceSlot?int(item.id):3;
                 else option=item.action-choice;
             }
-            if(option<0 || option>=count)option=sortOpen?currentOrder():preferenceOpen?book.preference:profileOpen?book.activeSlot:3;
+            if(option<0 || option>=count)option=quickOpen?opts.mode:sortOpen?currentOrder():preferenceOpen?book.preference:profileOpen?book.activeSlot:3;
             if(key==VK_RETURN){
                 if(!replacement.empty())act(option==3?cancelReplace:replaceSlot,Species(option));
                 else act(choice+option);
@@ -1470,14 +1462,30 @@ struct Controls : JournalPage {
                 int step=311/int(labels.size());
                 for(int i=0;i<int(labels.size());++i)button({133+i*step,y,step-7,36},labels[i],base+i,i==active);
             };
-            segment(151,L"怪物标签",mode,opts.mode,{L"智能高亮",L"只看需要",L"全部详情"});
-            segment(207,L"标签大小",size,opts.size,{L"小",L"标准",L"大"});
-            segment(263,L"不透明度",alpha,opts.opacity,{L"65%",L"85%",L"100%"});
-            segment(319,L"清单位置",side,opts.side,{L"左侧",L"右侧"});
-            text(g,L"屏幕愿望清单",25,382,190,14,white,true);
+            if(editLabels){
+                text(g,L"分类显示",26,144,180,18,white,true);
+                text(g,L"独立设置大小与透明度",214,148,220,13,soft);
+                for(int i=0;i<tagCount;++i){
+                    int x=26+(i%2)*209,y=186+(i/2)*45;
+                    button({x,y,198,36},tagNames[i],editTag,currentTag==Tag(i),Species(i));
+                }
+                button({235,456,198,36},L"恢复本类默认",restoreTag);
+                button({26,511,407,37},L"←   返回原野设置    Esc",editTags);
+            }else{
+            segment(151,L"原野模式",mode,opts.mode,{Options::modes[0],Options::modes[1],Options::modes[2]});
+            segment(194,L"",mode+3,opts.mode,{Options::modes[3],Options::modes[4],Options::modes[5]});
+            text(g,L"文字上限",25,247,102,14,white,true);
+            for(int i=0;i<4;++i)button({133+77*i,240,70,34},std::to_wstring(Options::limits[i])+L" 条",limitTags,opts.cap==i,Species(i));
+            button({26,286,130,35},opts.merge?L"同种合并  开":L"同种合并  关",mergeTags,opts.merge);
+            button({166,286,130,35},opts.rank?L"显示阶级  开":L"显示阶级  关",rankTags,opts.rank);
+            button({306,286,130,35},L"分类设置  ›",editTags);
+            segment(330,L"清单位置",side,opts.side,{L"左侧",L"右侧"});
+            text(g,L"原野提示",25,382,100,14,white,true);
+            button({133,375,95,36},opts.enabled?L"已开启":L"已关闭",display,opts.enabled);
+            text(g,L"愿望清单",246,382,90,14,white,true);
             button({335,375,103,36},opts.list?L"已开启":L"已关闭",list,opts.list);
-            text(g,L"原野悬浮提示",25,428,190,14,white,true);
-            button({335,421,103,36},opts.enabled?L"已开启":L"已关闭",display,opts.enabled);
+            text(g,L"按住看详情",25,427,103,14,white,true);
+            for(int i=0;i<4;++i)button({133+77*i,421,70,34},Options::keyNames[i],peekKey,opts.key==i,Species(i));
             text(g,L"地面曲率",25,475,102,14,white,true);
             {
                 int trackW=curveX1-curveX0;
@@ -1494,6 +1502,7 @@ struct Controls : JournalPage {
             }
             button({26,516,114,34},L"恢复默认",reset);
             text(g,L"可拖动窗口右下角缩放面板",154,522,290,14,soft);
+            }
         }else{
             if(tab==goals){
                 button({24,138,128,34},L"怪物目标 "+std::to_wstring(pins.counts.size()),goalsSubTab,goalsMode==0,0);
@@ -1502,7 +1511,7 @@ struct Controls : JournalPage {
             }else{
                 if(inRanch()){
                     if(!search)text(g,ranchQuery.empty()?L"名字、技能、地点":ranchQuery,60,146,138,14,soft);
-                }else text(g,L"原野快照  ·  添加即多收集 1 只",25,148,184,13,soft);
+                }else button({24,139,177,38},std::wstring(L"原野 · ")+(medalFocus?L"只看徽章":Options::modes[opts.mode])+L"  ▾",quickMode,quickOpen);
                 if(!offline)button({211,139,60,38},L"附近",showField,!inRanch());
                 button({offline?213:275,139,offline?104:66,38},offline?L"持有":L"牧场",showRanch,inRanch() && ranchView!=showReserves);
                 button({offline?323:345,139,offline?115:93,38},L"保留 "+std::to_wstring(book.reservedSpeciesCount())+L" 种",showReserves,ranchView==showReserves);
@@ -1617,6 +1626,14 @@ struct Controls : JournalPage {
                 showId=(link==book.links.end()?book.links.begin():link)->second;
             }
             if(profileOpen)profilePanel();
+            else if(quickOpen){
+                Profiles::backdrop(g,0xff265359);
+                text(g,L"原野显示",480,98,314,20,white,true);
+                text(g,L"切换后关闭菜单即可生效",480,140,324,14,soft);
+                for(int i=0;i<6;++i)
+                    button({480,182+i*54,328,42},Options::modes[i],mode+i,!medalFocus && opts.mode==i);
+                button({480,508,328,34},L"详细设置",settings);
+            }
             else if(preferenceOpen){
                 Profiles::backdrop(g,0xff274863);
                 text(g,L"路线偏好",480,100,320,21,white,true);
@@ -1974,28 +1991,90 @@ struct Controls : JournalPage {
                 }
             }else if(tab==settings){
                 Profiles::backdrop(g);
-                text(g,L"原野预览",480,111,260,19,white,true);
-                text(g,opts.enabled?L"模拟数据   /   按当前设置预览":L"原野提示已关闭",480,155,305,14,soft);
-                if(opts.enabled){
-                    Bitmap buffer(240,280);
+                auto sample=[](Tag t){
+                    field::Card card{{10004,"多拉奇",.5f,.5f,12},false,0,0,1};
+                    card.rank="B";
+                    switch(t){
+                        case Tag::focus:case Tag::material:card.target=2;card.shortage=1;break;
+                        case Tag::done:card.target=1;break;
+                        case Tag::newMonster:card.uncollected=true;card.owned=0;card.actor.label="妖精史莱姆";break;
+                        case Tag::family:card.candidate=true;break;
+                        case Tag::skill:card.skillTag=L"全体恢复";card.actor.label="妖精史莱姆";break;
+                        case Tag::drop:card.medal=true;card.actor.label="宝箱怪";break;
+                        case Tag::root:case Tag::flower:case Tag::medal:case Tag::inspect:
+                            card.container=true;card.medal=t==Tag::medal;card.meters=16;
+                            card.plant=t==Tag::root?1:t==Tag::flower?2:0;
+                            card.actor.label=card.plant==1?"生命树之根  16m":card.plant==2?"生命树之花  16m":
+                                card.medal?"小徽章 · 罐子  16m":"待调查 · 宝箱  16m";break;
+                        default:break;
+                    }
+                    return card;
+                };
+                auto preview=[&](Tag t,Style look,int cy){
+                    if(!look.format)return;
+                    Bitmap buffer(284,108);
                     {
-                        Graphics preview(&buffer);preview.Clear(Color(0));
-                        field::Card missing{{10004,"多拉奇",.5f,.5f,12},true,1,1,0};
-                        field::Card medal{{10020,"宝箱怪",.5f,.5f,25},false,0,0,1};
-                        medal.medal=true;
-                        field::Card other{{10003,"史莱姆",.5f,.5f,7},false,0,0,3};
-                        std::vector<Label> example{{missing,{10,4,220,62},120,82},{medal,{10,99,220,62},120,177}};
-                        if(opts.mode!=1)example.push_back({other,{10,194,opts.mode==2?220:158,opts.mode==2?62:36},100,opts.mode==2?272:245});
-                        for(auto& item:example)item.card.detailed=opts.mode==2;
-                        paintCards(preview,example);
+                        Graphics p(&buffer);p.Clear(Color(0));
+                        if(t==Tag::checklist){
+                            Panel panel;
+                            panel.box={5,2,274,look.format==1?34:104};
+                            if(look.format==1)panel.summary=L"待完成 1 项   ·   多拉奇 1 / 2";
+                            panel.rows.push_back({L"多拉奇",L"1 / 2",false});panel.total=1;
+                            paintPanel(p,panel);
+                        }else{
+                            auto c=sample(t);
+                            decorate(c,t,look,opts.rank,false);
+                            auto b=tagBox(c);b.x=(284-b.w)/2;b.y=4;
+                            paintCards(p,{{c,b,142,b.y+b.h+13}});
+                        }
                     }
                     ColorMatrix matrix{};for(int i=0;i<5;++i)matrix.m[i][i]=1;
-                    matrix.m[3][3]=opts.opacity==0?.65f:opts.opacity==1?.85f:1.f;
-                    ImageAttributes alphaSettings;alphaSettings.SetColorMatrix(&matrix);
-                    float scale=.8f+.2f*opts.size;
-                    int w=int(240*scale),h=int(280*scale);
-                    g.DrawImage(&buffer,Rect(646-w/2,381-h/2,w,h),0,0,240,280,UnitPixel,&alphaSettings);
-                }else text(g,L"开启原野提示后查看标签效果",485,334,295,16,soft);
+                    matrix.m[3][3]=look.alpha()/255.f;
+                    ImageAttributes fx;fx.SetColorMatrix(&matrix);
+                    float scale=look.scale();
+                    int w=int(284*scale),h=int(108*scale);
+                    g.DrawImage(&buffer,Rect(646-w/2,cy,w,h),0,0,284,108,UnitPixel,&fx);
+                };
+                if(editLabels){
+                    text(g,tagNames[int(currentTag)],480,100,310,20,white,true);
+                    Options base=opts;base.mode=Options::smart;base.enabled=true;base.list=true;
+                    auto look=base.style(currentTag);
+                    auto choices=[&](int y,const wchar_t* title,int action,int value,std::vector<std::wstring> names){
+                        text(g,title,480,y,320,14,soft);
+                        int step=338/int(names.size());
+                        for(int i=0;i<int(names.size());++i)
+                            button({480+i*step,y+24,step-6,34},names[i],action,i==value,Species(i));
+                    };
+                    if(currentTag==Tag::checklist)
+                        choices(144,L"清单内容",tagFormat,look.format,{L"隐藏",L"摘要",L"展开"});
+                    else choices(144,L"标签内容",tagFormat,look.format,{L"隐藏",L"图标",L"单行",L"详情"});
+                    choices(214,L"大小",tagSize,look.size,{L"小",L"标准",L"大"});
+                    choices(284,L"不透明度",tagOpacity,look.opacity,{L"65%",L"85%",L"100%"});
+                    rule(g,480,360,332);
+                    if(look.format)preview(currentTag,look,376);
+                    else text(g,L"此类标签已隐藏",486,400,300,15,soft);
+                    bool blocked=(currentTag==Tag::checklist && !opts.list) ||
+                        ((currentTag==Tag::root || currentTag==Tag::flower) && !showPlants) ||
+                        (currentTag==Tag::medal && !containerMode) || (currentTag==Tag::inspect && containerMode!=2) ||
+                        (currentTag==Tag::drop && !notifyMedals);
+                    text(g,blocked?(currentTag==Tag::checklist?L"原野设置中的愿望清单已关闭":L"请先在小徽章页开启对应提醒"):
+                        L"分类设置用于智能精简，专注模式另有筛选。",480,518,336,13,blocked?gold:soft);
+                }else{
+                    text(g,L"原野预览",480,105,260,19,white,true);
+                    bool visible=opts.enabled && opts.mode!=Options::quiet;
+                    text(g,visible?L"模拟数据   /   "+std::wstring(Options::modes[opts.mode]):L"已隐藏全部原野提示",480,153,324,14,soft);
+                    int y=224;
+                    for(Tag t:{Tag::material,Tag::newMonster,Tag::skill,Tag::medal,Tag::root,Tag::flower,Tag::ordinary}){
+                        if((t==Tag::medal && !containerMode) || ((t==Tag::root || t==Tag::flower) && !showPlants))continue;
+                        auto look=opts.style(t);
+                        if(!look.format)continue;
+                        int dy=int((look.format==3?90:look.format==1?40:58)*look.scale());
+                        if(y+dy>493)break;
+                        preview(t,look,y);y+=dy;
+                    }
+                    if(y==224)text(g,L"F10 仍可打开手记",485,325,310,16,soft);
+                    text(g,L"没有待办时，愿望清单自动隐藏。",480,515,333,14,soft);
+                }
             }else if(!showId && tab==dex){
                 Profiles::backdrop(g);
                 text(g,L"没有匹配的怪物",480,188,325,19,white,true);
@@ -2264,7 +2343,9 @@ struct Controls : JournalPage {
             switch(wp){
             case VK_ESCAPE:
                 if(!c->replacement.empty())c->act(cancelReplace);
+                else if(c->quickOpen)c->act(quickMode);
                 else if(c->profileOpen)c->act(profileMenu);
+                else if(c->tab==settings && c->editLabels)c->act(editTags);
                 else if(c->preferenceOpen)c->act(prefer);
                 else if(c->sortOpen)c->act(sortMenu);
                 else if(c->filterOpen)c->act(filter);
@@ -2341,7 +2422,7 @@ struct Controls : JournalPage {
                 c->setCurveFromX(x);
                 return 0;
             }
-            if(msg==WM_LBUTTONDOWN && c->tab==settings && x>=curveX0-10 && x<=curveX1+10 && y>=curveY-14 && y<=curveY+14){
+            if(msg==WM_LBUTTONDOWN && c->tab==settings && !c->editLabels && x>=curveX0-10 && x<=curveX1+10 && y>=curveY-14 && y<=curveY+14){
                 c->draggingCurve=true;
                 SetCapture(h);
                 c->setCurveFromX(x);

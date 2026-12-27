@@ -398,7 +398,7 @@ struct Book : RanchProfile {
             }
             for(const auto& [key,copies]:needed){
                 const auto& node=sk->talents.at(key);
-                bool stocked=sourceStock(node,s)>=copies;
+                bool stocked=confirmSkill(key,&s).usableCount>=copies || sourceStock(node,s)>=copies;
                 for(auto sid:node.owners){
                     if(node.kind!=SkillNode::random)synergyNotes[sid]=key;
                     if(!stocked){

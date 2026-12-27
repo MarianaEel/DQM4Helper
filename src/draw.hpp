@@ -57,12 +57,21 @@ inline void configure(Graphics& g) {
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
 }
+inline DWORD tagColor(const field::Card& c){
+    if(c.format){
+        if(c.order==70)return lilac;
+        if(c.order==65 || c.order==40 || c.order==10)return mint;
+        if(c.order==20)return skyBlue;
+    }
+    return c.plant==1 ? mint : c.plant==2 ? blossom : c.medal || c.shortage.value_or(0)>0 ? gold : c.container ? skyBlue : c.candidate ? mint : c.uncollected ? lilac : soft;
+}
 inline void paintCards(Graphics& g,const std::vector<Label>& labels) {
     configure(g);
     for (const auto& l: labels) {
         auto b=l.rect;
         auto& c=l.card;
-        auto accent=c.plant==1 ? mint : c.plant==2 ? blossom : c.medal || c.shortage.value_or(0)>0 ? gold : c.container ? skyBlue : c.candidate ? mint : c.uncollected ? lilac : soft;
+        auto accent=tagColor(c);
+        if(c.format==1)continue;
         Pen p{Color(accent),1.2f};
         g.DrawLine(&p,l.ax,l.ay,std::clamp(l.ax,b.x+10,b.x+b.w-10),b.y>l.ay?b.y:b.y+b.h);
         SolidBrush dot{Color(accent)};
@@ -72,7 +81,20 @@ inline void paintCards(Graphics& g,const std::vector<Label>& labels) {
         auto b=l.rect;
         auto& c=l.card;
         bool need=c.shortage.value_or(0)>0;
-        auto accent=c.plant==1 ? mint : c.plant==2 ? blossom : c.medal || need ? gold : c.container ? skyBlue : c.candidate ? mint : c.uncollected ? lilac : soft;
+        auto accent=tagColor(c);
+        if(c.format==1 || c.format==2){
+            pill(g,b,0xf4101622,accent&0xb8ffffff);
+            text(g,c.icon,b.x+5,b.y+(c.format==1?2:5),20,15,accent,true);
+            if(c.format==2){
+                int tail=int(c.caption.size())*15;
+                if(!c.container){
+                    auto title=wide(c.actor.label)+(c.rank.empty()?L"":L" "+wide(c.rank));
+                    text(g,title,b.x+25,b.y+4,b.w-tail-30,16,white,true);
+                }
+                if(tail)text(g,c.caption,b.x+b.w-tail-4,b.y+5,tail+3,14,accent,true);
+            }
+            continue;
+        }
         pill(g,b,c.highlighted()||c.selected?0xf4101622:0xe01d2738,c.selected?mint:c.highlighted()?(accent&0xb8ffffff):0x99607895);
         if(c.container && !c.medal && !c.plant)text(g,L"?",b.x+6,b.y+6,16,15,skyBlue,true);
         else if(c.highlighted() || c.selected)spark(g,b.x+12,b.y+17,6,accent);

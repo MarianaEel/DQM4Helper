@@ -18,6 +18,11 @@ struct Card {
     int plant=0; // 1=生命树之根, 2=生命树之花
     std::string rank;
     std::wstring skillTag;
+    int meters=-1;
+    uint32_t objectId=0;
+    int format=0,order=0,alpha=255;
+    float zoom=1.f;
+    std::wstring icon,caption;
     bool highlighted() const { return container || plant || medal || candidate || uncollected || shortage.value_or(0) > 0 || !skillTag.empty(); }
 };
 // mode: 0 off, 1 confirmed medals only, 2 also show unverified searchable objects.
@@ -34,6 +39,7 @@ inline void appendObjects(std::vector<Card>& rows,const treasure::Frame& frame,i
             if(item.meters>=0)title+="  "+std::to_string(item.meters)+"m";
             Card card{{0,title,item.x,item.y},false,0};
             card.container=true;card.plant=isRoot?1:2;
+            card.meters=item.meters;card.objectId=item.id;
             rows.push_back(std::move(card));
             continue;
         }
@@ -45,6 +51,7 @@ inline void appendObjects(std::vector<Card>& rows,const treasure::Frame& frame,i
         if(item.meters>=0)title+="  "+std::to_string(item.meters)+"m";
         Card card{{0,title,item.x,item.y},false,0};
         card.container=true;card.medal=known;
+        card.meters=item.meters;card.objectId=item.id;
         rows.push_back(std::move(card));
     }
 }
