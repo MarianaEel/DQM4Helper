@@ -117,7 +117,8 @@ inline void paintCards(Graphics& g,const std::vector<Label>& labels) {
         int x=b.x+11;
         if(c.uncollected) {text(g,L"未收集",x,b.y+30,58,14,lilac,true); x+=60;}
         std::wstring detail;
-        if(c.target){
+        if(c.skillTag.starts_with(L"阵容补抓"))detail=c.skillTag;
+        else if(c.target){
             detail=(c.owned?std::to_wstring(*c.owned):L"?")+L" / "+std::to_wstring(c.target);
             detail+=!c.shortage?L"  未知":need?L"  缺 "+std::to_wstring(*c.shortage):L"  已够";
         }else if(c.medal)detail=L"小徽章机会";

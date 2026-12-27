@@ -1,4 +1,4 @@
-# DQM4 原野手记 v0.22.0
+# DQM4 原野手记 v0.25.0
 
 [![Windows 构建与测试](https://github.com/MarianaEel/DQM4Helper/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/MarianaEel/DQM4Helper/actions/workflows/windows.yml) · [下载最新版](https://github.com/MarianaEel/DQM4Helper/releases) · [详细说明](原野测试说明.md) · [反馈问题](https://github.com/MarianaEel/DQM4Helper/issues/new/choose)
 
@@ -9,6 +9,12 @@
 开发进度和验收标准见 [通往 1.0 的路线图](docs/ROADMAP.md)。
 
 ## 功能一览
+
+- **按进度补抓**　先在「牧场 → 推荐 → 地区」核对可达地点、时段、配种开关与补抓上限。单体看「补抓」，队伍看「去哪抓」。采用阵容后，原野会提示还缺的个体数量。地点与剧情按存档手动确认，牧场和已抓数量自动同步。
+
+- **整队推荐**　从「牧场 → 推荐 → 整队」进入。选择推图、首领或练级，比较现有、最多配一次和最多配两次的主力与替补。点成员看配招、亲代与备选个体。采用后在「培养清单」跟进本次会话的计划。离线也可运行 `build\DQM4-Overlay.exe --party`。
+
+- **新手培养推荐**　打开「牧场 → 推荐」。综合页先看现有个体，再比较一次、两次配种的候选。点怪物名查看技能顺序、SP、亲代编号和下一步。点「体检」检查治疗、群攻、复活和单体攻击。需要同步过个体的牧场记录。
 
 - **中文图鉴**：580 种怪物，名字下方显示固有技能。点「技能详情」查看每一招需要多少 SP、技能如何进化，以及可能获得的随机技能，支持按名字、编号、技能、特性、地点、昼夜组合搜索。
 - **技能图鉴**：查询 318 项技能的招式、进化条件和获取方式。不知道招式名时，可以直接搜「全体回血」「群奶」，或在筛选里选「回血」和「全体」。结果列出招式、所需 SP 和 MP 消耗，还可以按技能来源、愿望单或当前怪物的配招缩小范围。点击技能名锁定详情。鼠标移到招式名或 SP 上可查看作用对象、MP 消耗和具体效果。
@@ -59,8 +65,8 @@ $env:DQM4_PUBLIC_BUILD='1'
 .\build.cmd
 .\tests\Artwork.ps1
 .\tests\Updater.ps1
-python tools/package.py v0.22.0
-.\tests\Updater.ps1 -Package .\dist\DQM4Helper-v0.22.0-win-x64.zip
+python tools/package.py v0.25.0
+.\tests\Updater.ps1 -Package .\dist\DQM4Helper-v0.25.0-win-x64.zip
 ```
 
 更多细节见 [CONTRIBUTING.md](CONTRIBUTING.md) 和 [API.md](API.md)。

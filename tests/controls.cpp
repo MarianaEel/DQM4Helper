@@ -203,7 +203,212 @@ static void testCoInheritanceAndCrossGoal(){
     assert(cross.plan.unmet==0 && cross.plan.missing.empty() && cross.plan.steps.size()==2);
     std::cout<<"Source breeding cost, multi-skill co-inheritance and cross-goal optimization OK\n";
 }
+static void testRanchAdvice(){
+    Controls c;
+    c.art.load("data");
+    c.offline=true;c.tab=Controls::nearby;
+    c.act(Controls::showAdvisor);
+    assert(c.advisorOpen && c.choosingOption());
+    c.act(Controls::showAdvisor);
+    assert(!c.advisorOpen);
+    auto& b=c.book;
+    b.autoSaveHash=42;
+    Individual u;
+    u.synced=true;u.species=10001;u.uid=3;u.party=1;u.unspentSp=2;
+    u.skills={{L"史莱姆源力",5},{L"爆炸之心",1}};
+    b.units.push_back(u);
+    auto rows=ranchAdvice(b,c.art);
+    assert(rows[0].move==L"霍伊米" && rows[0].invest==5 && rows[0].missing()==3);
+    assert(rows[1].move==L"伊奥" && rows[1].invest==2 && !rows[1].missing());
+    assert(!rows[2].unit && rows[3].covered);
+    u.uid=6;u.party=3;u.skills={{L"史莱姆源力",10}};
+    b.units.push_back(u);
+    rows=ranchAdvice(b,c.art);
+    assert(rows[0].unit->uid==6 && !rows[0].covered);
+    b.units[0].skills[0].sp=10;
+    assert(ranchAdvice(b,c.art)[0].covered);
+    b.units[0].skills[0].sp=-1;b.units[1].synced=false;
+    assert(!ranchAdvice(b,c.art)[0].unit);
+    b.waitingForSave=true;
+    assert(!ranchAdvice(b,c.art)[1].unit);
+    b.waitingForSave=false;b.autoSaveHash=0;
+    assert(!ranchAdvice(b,c.art)[1].unit);
+}
+static void testShortBuilds(){
+    Book book;Profiles art;
+    assert(book.load("data"));art.load("data");
+    BuildAdvisor a;
+    book.autoSaveHash=48;book.liveRanch=true;
+    auto addUnit=[&](Species id,uint32_t uid){
+        Individual u;u.synced=true;u.uid=uid;u.species=id;u.party=3;u.size=1;u.level=8;u.unspentSp=12;
+        u.skills={{art.innateSkill.at(id),0}};
+        book.units.push_back(u);
+    };
+    addUnit(10007,11);addUnit(10204,12);
+    a.update(book,art,false);
+    auto has=[&](int depth,Species species){
+        for(const auto& b:a.lists[depth+1])if(b.target==species)return true;
+        return false;
+    };
+    assert(has(1,10043) && !has(2,10073));
+    addUnit(10280,13);
+    a.update(book,art,false);
+    assert(has(2,10073));
+    for(const auto& list:a.lists){
+        assert(list.size()<=3);
+        for(const auto& b:list){
+            std::set<uint32_t> used;
+            for(const auto& parent:b.stock)assert(used.insert(parent.uid).second);
+            std::set<std::wstring> trees;
+            int sum=0;
+            for(const auto& m:b.moves){assert(trees.insert(m.tree).second);sum+=m.need;}
+            assert(sum==b.sp && trees.size()<=3 && !trees.empty());
+            if(b.target==10073)assert(b.mid==10043);
+        }
+    }
+    a.filter=3;a.lock();assert(a.locked);
+    book.units[0].reserved=true;a.update(book,art,false);
+    assert(!has(1,10043) && !has(2,10073) && a.changed);
+    a.lock();assert(!a.locked);
+    book.units[0].reserved=false;book.units[0].party=1;a.update(book,art,false);
+    assert(!has(2,10073));
+    book.units[0].party=3;book.reserves[10007]=1;a.update(book,art,false);
+    assert(!has(2,10073));
+    addUnit(10007,14);a.update(book,art,false);assert(has(2,10073));
+    book.units.erase(book.units.begin()+1);a.update(book,art,false);assert(!has(2,10073));
+    a.filter=0;book.units.clear();addUnit(10003,15);
+    book.units[0].skills={{L"史莱姆源力",3},{L"爆炸之心",0}};
+    book.units[0].unspentSp=3;a.update(book,art,false);
+    assert(a.current() && !a.current()->gap() && a.current()->sp<=3);
+    a.lock();book.units[0].unspentSp=0;a.update(book,art,false);assert(a.changed);
+    ++book.autoSaveHash;a.update(book,art,false);assert(!a.locked);
+    book.liveRanch=false;a.update(book,art,false);assert(!a.current());
+    a.update(book,art,true);assert(a.current());
+    book.waitingForSave=true;a.update(book,art,true);assert(!a.current());
+    book.waitingForSave=false;book.units.clear();
+    auto species=book.entries.begin();
+    for(uint32_t i=0;i<1024;++i){
+        addUnit(species->first,i+1);
+        if(++species==book.entries.end())species=book.entries.begin();
+    }
+    auto start=GetTickCount64();a.update(book,art,true);auto end=GetTickCount64();
+    assert(a.current());
+    PartyPlanner large;large.sync(a,book,art);assert(large.plan().full());
+    std::cout<<"Full party search "<<GetTickCount64()-end<<"ms\n";
+    auto cached=GetTickCount64();
+    for(int i=0;i<100;++i)a.update(book,art,true);
+    std::cout<<"1024 ranch units: refresh "<<end-start<<"ms, 100 cached reads "<<GetTickCount64()-cached<<"ms\n";
+}
+static void testParties(){
+    Book b;Profiles a;BuildAdvisor adv;PartyPlanner p;
+    assert(b.load("data"));a.load("data");b.autoSaveHash=12;b.liveRanch=true;
+    auto add=[&](Species id,int size,int party,const wchar_t* tree,int sp){
+        Individual u;u.uid=uint32_t(b.units.size()+1);u.species=id;u.size=size;u.party=party;
+        u.synced=true;u.level=10;u.unspentSp=12;u.skills={{tree,sp}};
+        b.units.push_back(u);
+    };
+    auto sync=[&](){adv.update(b,a,false);p.sync(adv,b,a);};
+    auto check=[&](){
+        auto& team=p.plan();
+        std::set<uint32_t> ids;
+        int slots[2]{},steps=0;
+        for(int i=0;i<int(team.members.size());++i){
+            auto& m=team.members[i];steps+=m.depth();slots[i>=team.front]+=PartyPlanner::size(m);
+            for(auto& u:m.stock){
+                assert(ids.insert(u.uid).second);
+                if(m.depth())assert(!u.reserved && u.party!=1);
+                else assert(m.sp<=u.unspentSp);
+            }
+        }
+        assert(slots[0]<=4 && slots[1]<=4 && steps==team.steps && steps<=p.budget);
+    };
+    add(10003,2,1,L"史莱姆源力",10);
+    add(10003,2,3,L"史莱姆源力",3);
+    for(int i=0;i<3;++i)add(10027,1,3,L"妖精",0);
+    add(10027,0,3,L"妖精",0);
+    sync();check();assert(!p.plan().full());p.adopt();assert(!p.adopted);
+    add(10027,1,3,L"妖精",0);
+    sync();check();assert(p.plan().full() && p.plan().members.size()==6);
+    assert(PartyPlanner::treeMask(a,L"妖精",10)==3);
+    assert(PartyPlanner::treeMask(a,L"妖精",3)==1);
+    p.adopt();assert(p.viewing && p.adopted);
+    add(10159,1,3,L"风之心",0);sync();
+    assert(p.viewing && !p.changed && p.plan().members.size()==6);
+    b.units[0].skills[0].sp=20;sync();assert(p.changed);
+    p.viewing=false;sync();p.adopt();p.undo();assert(p.adopted);p.undo();assert(!p.adopted);
+    b.units.clear();
+    add(10027,1,1,L"妖精",10);add(10159,1,3,L"风之心",0);
+    add(10005,1,3,L"野兽之道",0);add(10202,1,3,L"滑溜溜",0);
+    add(10160,1,3,L"妖精",0);add(10046,1,3,L"干扰",0);
+    add(10003,1,2,L"史莱姆源力",3);add(10006,1,2,L"大力士",10);
+    add(10137,1,2,L"坚硬脑袋",10);add(10041,1,2,L"史莱姆源力",10);
+    add(10009,1,3,L"不死",0);add(10205,1,3,L"弱化者",0);
+    b.units[5].reserved=true;
+    for(int mode=0;mode<3;++mode)for(int cost=0;cost<3;++cost){
+        p.scene=mode;p.budget=cost;sync();check();assert(p.plan().full());
+        for(int i=0;i<int(p.plan().members.size());++i)assert(!p.nextAction(b,i).empty());
+    }
+    p.adopt();++b.autoSaveHash;sync();assert(!p.adopted);
+    b.waitingForSave=true;sync();assert(p.plan().members.empty());
+}
+static void testHunting(){
+    Book book;Profiles art;BuildAdvisor builds;PartyPlanner party;
+    assert(book.load("data"));art.load("data");book.activeSlot=1;
+    auto dir=std::filesystem::temp_directory_path()/(L"dqm4-hunting-"+std::to_wstring(GetCurrentProcessId()));
+    assert(std::filesystem::create_directory(dir));
+    Exploration e;e.sync(book,dir);
+    assert(e.access().places.empty() && !e.breeding);
+    e.manual=true;e.open={L"枯木地区 · 干巴荒野",L"枯木地区 · 枯木平原"};
+    auto allowed=e.access();
+    assert(allowed.places.contains(10054) && allowed.places.at(10262).ends_with(L"仅限草丛"));
+    for(Species no:{10069u,10004u,10063u,10099u,10012u,10203u})assert(!allowed.places.contains(no));
+    e.time=1;assert(e.access().places.contains(10069) && !e.access().places.contains(10004));
+    e.time=2;assert(!e.access().places.contains(10069) && e.access().places.contains(10004));
+    e.logCleared=true;assert(e.access().places.contains(10063));e.logCleared=false;
+    e.open.insert(L"枯木地区 · 沉默祠堂·地下1楼");
+    e.limit=1;e.persist();assert(!e.error);
+    Exploration reloaded;reloaded.sync(book,dir);
+    assert(reloaded.open==e.open && reloaded.limit==1 && !reloaded.time && reloaded.manual);
+    book.activeSlot=2;reloaded.sync(book,dir);assert(reloaded.open.empty());
+    book.activeSlot=1;
+    auto add=[&](Species id,int pos){
+        Individual u;u.uid=uint32_t(book.units.size()+1);u.species=id;u.synced=true;
+        u.level=10;u.size=1;u.party=pos;u.unspentSp=12;u.skills={{art.innateSkill.at(id),0}};
+        book.units.push_back(u);
+    };
+    add(10084,3);add(10203,1);add(10041,2);
+    for(int i=0;i<6;++i)add(10003,3);
+    e.time=1;
+    builds.update(book,art,true,e.access());
+    assert(!builds.lists[4].empty() && builds.lists[2].empty() && builds.lists[3].empty());
+    party.sync(builds,book,art);party.withCatch=true;party.generation=0;party.sync(builds,book,art);
+    assert(party.plan().full() && !party.plan().steps && party.plan().catches.size()==1);
+    party.adopt();auto needed=party.plan().missing(book);
+    assert(needed.size()==1 && needed.begin()->second==1);
+    add(needed.begin()->first,3);assert(party.plan().missing(book).empty());
+    e.breeding=true;
+    HuntAccess one=e.access();one.places={{10203,L"沉默祠堂"}};
+    builds.update(book,art,true,one);
+    bool two=false;
+    for(auto& b:builds.partyPool){
+        assert(b.catches()<=1);
+        for(auto& u:b.stock)if(b.depth())assert(u.party!=1 && !u.reserved);
+        if(b.target==10246 && b.mid && b.catches()==1)two=true;
+    }
+    assert(two);
+    e.limit=0;builds.update(book,art,true,e.access());assert(builds.lists[4].empty());
+    PartyPlan twoCopies;twoCopies.catches[10203]=2;
+    for(auto& u:book.units)twoCopies.original.insert(u.uid);
+    assert(twoCopies.missing(book).at(10203)==2);
+    add(10203,3);assert(twoCopies.missing(book).at(10203)==1);
+    add(10203,3);assert(twoCopies.missing(book).empty());
+    std::filesystem::remove(e.file);std::filesystem::remove(dir);
+}
 int main(){
+    testHunting();
+    testParties();
+    testShortBuilds();
+    testRanchAdvice();
     testSkillAllocation();
     testCoInheritanceAndCrossGoal();
     GdiplusStartupInput input;ULONG_PTR token{};
@@ -869,6 +1074,18 @@ int main(){
             render(L"build/profile-picker.png");
             c.act(Controls::setProfile+1);
             assert(!c.profileOpen && c.book.activeSlot==1 && c.book.units.empty());
+            {
+                Individual advisorSlime;
+                advisorSlime.uid=3;advisorSlime.species=10003;advisorSlime.synced=true;advisorSlime.party=1;
+                advisorSlime.skills={{L"史莱姆源力",5},{L"爆炸之心",1}};advisorSlime.unspentSp=2;
+                c.book.units.push_back(advisorSlime);
+                c.book.liveRanch=true;
+                press(351,155);assert(c.advisorOpen);
+                render(L"build/ranch-advisor.png");
+                c.act(Controls::showAdvisor);
+                c.book.liveRanch=false;
+                c.book.units.clear();
+            }
             c.previewId=10129;c.act(Controls::monsterUnits);
             assert(c.infoMode==Controls::monsterUnits);
             // Individual #1: reserved, 主力, S, Lv 20, +25, 全体恢复 (SP 30)
