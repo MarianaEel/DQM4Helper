@@ -107,8 +107,105 @@ static void testSkillAllocation(){
     std::cout<<"Comparison isolation, locked recipes, unknown stock and per-individual training OK\n";
     std::cout<<"Shared parent and skill allocation, UID, protection, duplicate bindings, SP and replan OK\n";
 }
+static void testCoInheritanceAndCrossGoal(){
+    // 1. Co-inheritance: one individual with multiple skills serves one monster goal without consuming a second copy.
+    Book book;
+    book.activeSlot=1;
+    for(Species id=1;id<=12;++id)book.entries[id].label="怪"+std::to_string(id);
+    SkillContext ctx;
+    auto addSkill=[&](const wchar_t* name,std::vector<Species> owners){
+        auto& n=ctx.talents[name];n.name=name;n.owners=std::move(owners);
+    };
+    addSkill(L"火",{1,4});
+    addSkill(L"水",{1});
+    addSkill(L"风",{5});
+    addSkill(L"雷",{6});
+    addSkill(L"冰",{7});
+    addSkill(L"土",{8});
+    // Source monster breeding recipes for acquisition cost comparison:
+    // 5 (风): no field, 1-step breed from 9+10 (both owned -> 0 extra materials, 1 breed step)
+    // 6 (雷): wild field location (1 material, 0 breed steps)
+    // 7 (冰): no field, 1-step breed from 11+12 (missing 2 -> 2 materials, 1 breed step)
+    // 8 (土): no field, 2-step breed via 7+11 (missing 3 -> 3 materials, 2 breed steps)
+    book.entries[5].recipes.push_back({{9,10},"-","","",L""});
+    book.entries[6].locations={L"原野"};
+    book.entries[7].recipes.push_back({{11,12},"-","","",L""});
+    book.entries[8].recipes.push_back({{7,11},"-","","",L""});
+    Snapshot stock{};
+    stock.inventory={{1,{Record::recruited,1}},{2,{Record::unseen,0}},{3,{Record::unseen,0}},
+                     {4,{Record::recruited,1}},{9,{Record::recruited,1}},{10,{Record::recruited,1}}};
+    // Verify acquisitionCosts incorporates source monster breeding costs.
+    auto costs=book.acquisitionCosts(stock,ctx);
+    assert(costs.at(L"风").missing==1 && costs.at(L"风").materials==0 && costs.at(L"风").breed==1);
+    assert(costs.at(L"雷").missing==1 && costs.at(L"雷").materials==1 && costs.at(L"雷").breed==0);
+    assert(costs.at(L"冰").missing==1 && costs.at(L"冰").materials==2 && costs.at(L"冰").breed==1);
+    assert(costs.at(L"土").missing==1 && costs.at(L"土").materials==3 && costs.at(L"土").breed==2);
+    assert(costs.at(L"风").rank()<costs.at(L"雷").rank());
+    assert(costs.at(L"雷").rank()<costs.at(L"冰").rank());
+    assert(costs.at(L"冰").rank()<costs.at(L"土").rank());
+    assert(costs.at(L"风").note().find(L"来源配种 1 步")!=std::wstring::npos);
+    assert(costs.at(L"冰").note().find(L"来源配种 1 步")!=std::wstring::npos);
+    // Co-inheritance for one monster goal with two bound skills from a single carrier.
+    Individual dual;dual.uid=20;dual.species=1;dual.skills={{L"火",30},{L"水",40}};
+    book.units={dual};
+    field::Pins goals;
+    goals.counts={{2,1}};
+    goals.monsterSkills={{2,{L"火",L"水"}}};
+    book.dirty=true;book.refresh(stock,goals,&ctx);
+    assert(book.skillRoutes.at(L"火").sources.at(L"火").confirmed()==1);
+    assert(book.skillRoutes.at(L"水").sources.at(L"水").confirmed()==1);
+    assert(book.skillRoutes.at(L"水").sources.at(L"水").picks.front().uid==20);
+    assert(book.skillRoutes.at(L"水").sources.at(L"水").picks.front().shared);
+    assert(std::any_of(book.lines.begin(),book.lines.end(),[](const auto& l){return l.find(L"共同继承")!=std::wstring::npos;}));
+    // Prefer the multi-skill carrier (#20) over a higher-SP single-skill carrier (#21) for the same monster goal.
+    Individual single;single.uid=21;single.species=1;single.skills={{L"火",90}};
+    stock.inventory[1].owned=2;book.units={dual,single};
+    book.dirty=true;book.refresh(stock,goals,&ctx);
+    assert(book.skillRoutes.at(L"火").sources.at(L"火").picks.front().uid==20);
+    assert(book.skillRoutes.at(L"水").sources.at(L"水").picks.front().uid==20);
+    assert(book.skillRoutes.at(L"水").sources.at(L"水").picks.front().shared);
+    // Separate monster goals must NEVER share the same individual.
+    stock.inventory[1].owned=1;stock.inventory[4].owned=0;book.units={dual};
+    goals={};goals.counts={{2,1},{3,1}};goals.monsterSkills={{2,{L"火"}},{3,{L"水"}}};
+    book.dirty=true;book.refresh(stock,goals,&ctx);
+    assert(book.skillRoutes.at(L"火").sources.at(L"火").confirmed()==1);
+    assert(book.skillRoutes.at(L"水").sources.at(L"水").missing==1);
+    // When species #4 is available as an alternate owner for 火, cross-goal reordering puts goal 3 first so both skills are covered.
+    stock.inventory[4].owned=1;
+    book.dirty=true;book.refresh(stock,goals,&ctx);
+    assert(book.skillRoutes.at(L"水").sources.at(L"水").confirmed()==1 && book.skillRoutes.at(L"水").sources.at(L"水").picks.front().uid==20);
+    assert(book.skillRoutes.at(L"火").sources.at(L"火").missing==0 && book.skillRoutes.at(L"火").sources.at(L"火").pending()==1);
+    // 2. Cross-goal individual conflict avoidance: even if #20 has higher 火 SP, assign #21 to 火 and keep #20 for 水.
+    dual.skills={{L"火",95},{L"水",40}};
+    single.skills={{L"火",30}};
+    stock.inventory[1].owned=2;book.units={dual,single};
+    goals={};goals.skills={L"火",L"水"};
+    book.dirty=true;book.refresh(stock,goals,&ctx);
+    assert(book.skillRoutes.at(L"火").sources.at(L"火").picks.front().uid==21);
+    assert(book.skillRoutes.at(L"水").sources.at(L"水").picks.front().uid==20);
+    // 3. Cross-goal unknown-unit owner demand avoidance: 火={1,4}, 水={1}; stock has 1x#1 and 1x#4 -> assign #4 to 火, #1 to 水.
+    book.units.clear();stock.inventory[1].owned=1;stock.inventory[4].owned=1;
+    book.dirty=true;book.refresh(stock,goals,&ctx);
+    assert(book.skillRoutes.at(L"火").sources.at(L"火").missing==0 && book.skillRoutes.at(L"火").sources.at(L"火").picks.front().species==4);
+    assert(book.skillRoutes.at(L"水").sources.at(L"水").missing==0 && book.skillRoutes.at(L"水").sources.at(L"水").picks.front().species==1);
+    // 4. Cross-goal monster recipe contention optimization:
+    // Goal 2 has two recipes: (1x9) or (4x10). Goal 3 only has (1x11).
+    // Stock has 1, 4, 9, 10, 11 (each x1). Default order solves 2 first; optimizer reorders so both succeed with 0 missing!
+    Book cross;
+    for(Species id=1;id<=12;++id)cross.entries[id].label="M"+std::to_string(id);
+    cross.entries[2].recipes.push_back({{1,9},"-","","",L""});
+    cross.entries[2].recipes.push_back({{4,10},"-","","",L""});
+    cross.entries[3].recipes.push_back({{1,11},"-","","",L""});
+    Snapshot cstock{};
+    for(Species id:{1u,4u,9u,10u,11u})cstock.inventory[id]={Record::recruited,1};
+    field::Pins cgoals;cgoals.counts={{2,1},{3,1}};
+    cross.dirty=true;cross.refresh(cstock,cgoals);
+    assert(cross.plan.unmet==0 && cross.plan.missing.empty() && cross.plan.steps.size()==2);
+    std::cout<<"Source breeding cost, multi-skill co-inheritance and cross-goal optimization OK\n";
+}
 int main(){
     testSkillAllocation();
+    testCoInheritanceAndCrossGoal();
     GdiplusStartupInput input;ULONG_PTR token{};
     if(GdiplusStartup(&token,&input,nullptr)!=Ok)return 1;
     {

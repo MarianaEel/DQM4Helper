@@ -1,4 +1,4 @@
-# DQM4 原野手记 v0.22.0 本地测试版
+# DQM4 原野手记 v0.22.0
 
 [![Windows 构建与测试](https://github.com/MarianaEel/DQM4Helper/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/MarianaEel/DQM4Helper/actions/workflows/windows.yml) · [下载最新版](https://github.com/MarianaEel/DQM4Helper/releases) · [详细说明](原野测试说明.md) · [反馈问题](https://github.com/MarianaEel/DQM4Helper/issues/new/choose)
 

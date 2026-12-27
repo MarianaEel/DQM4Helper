@@ -9,7 +9,7 @@ struct SkillPick {
     Species species,goal;
     uint32_t uid;
     int sp, count;
-    bool parent;
+    bool parent, shared=false;
 };
 struct SkillSupply {
     int missing=0, expanded=0, onTarget=0;
@@ -103,13 +103,15 @@ struct RouteEstimate {
 };
 
 // Monster routes already account for kept copies and breeding parents by species.
-// A parent can pass one skill to its own target. Never lend it to another route.
+// A parent can pass multiple skills to its own target, but never lend itself to another route.
 struct SkillPool {
     std::map<Species,int> free,unknown;
     ParentStock parents;
     const TargetRoster& roster;
     std::map<std::wstring,std::vector<const Individual*>> carriers;
-    std::set<uint32_t> taken;
+    std::set<uint32_t> taken,parentUnits;
+    std::map<uint32_t,Species> ownerGoal;
+    std::map<uint32_t,std::set<std::wstring>> usedSkills;
 
     SkillPool(const RanchProfile& ranch,const Snapshot& s,const TargetRoster& selected,
               const std::map<Species,int>& used,const ParentStock& parentsByGoal)
@@ -127,31 +129,70 @@ struct SkillPool {
             if(!TargetRoster::protectedUnit(u))for(const auto& skill:u.skills)carriers[skill.name].push_back(&u);
         }
     }
-    int take(Species goal,const std::wstring& key,int count,SkillSupply& supply){
+    int take(Species goal,const std::wstring& key,int count,SkillSupply& supply,
+             const std::set<std::wstring>& goalNeeds={},const std::map<std::wstring,int>& otherNeeds={}){
         auto& shared=parents[goal];
         auto& candidates=carriers[key];
-        std::stable_sort(candidates.begin(),candidates.end(),[&](auto a,auto b){
-            bool pa=shared[a->species]>0,pb=shared[b->species]>0;
-            return pa!=pb?pa:a->skillSp(key)>b->skillSp(key);
-        });
+        // Reuse an individual already assigned to the same monster goal for co-inheritance.
+        if(goal){
+            std::vector<const Individual*> reusable;
+            for(auto u:candidates){
+                auto it=ownerGoal.find(u->uid);
+                if(it!=ownerGoal.end() && it->second==goal && !usedSkills[u->uid].contains(key))
+                    reusable.push_back(u);
+            }
+            std::stable_sort(reusable.begin(),reusable.end(),[&](auto a,auto b){
+                return a->skillSp(key)>b->skillSp(key);
+            });
+            for(auto u:reusable){
+                if(!count)break;
+                usedSkills[u->uid].insert(key);
+                supply.picks.push_back({u->species,goal,u->uid,u->skillSp(key),1,parentUnits.contains(u->uid),true});
+                --count;
+            }
+        }
+        if(!count)return 0;
+        auto rank=[&](const Individual* u){
+            bool isParent=shared[u->species]>0;
+            int overlap=0,conflict=0;
+            for(const auto& sk:u->skills){
+                if(sk.name==key)continue;
+                if(goal && goalNeeds.contains(sk.name))++overlap;
+                else if(auto it=otherNeeds.find(sk.name);it!=otherNeeds.end() && it->second>0)++conflict;
+            }
+            return std::tuple{isParent,overlap,-conflict,u->skillSp(key)};
+        };
+        std::stable_sort(candidates.begin(),candidates.end(),[&](auto a,auto b){return rank(a)>rank(b);});
         for(auto u:candidates){
             if(!count)break;
             auto id=u->species;
             bool parent=shared[id]>0;
             if((!parent && free[id]<=0) || !taken.insert(u->uid).second)continue;
             --(parent?shared[id]:free[id]);
-            supply.picks.push_back({id,goal,u->uid,u->skillSp(key),1,parent});
+            if(goal)ownerGoal[u->uid]=goal;
+            if(parent)parentUnits.insert(u->uid);
+            usedSkills[u->uid].insert(key);
+            supply.picks.push_back({id,goal,u->uid,u->skillSp(key),1,parent,false});
             --count;
         }
         return count;
     }
-    int takeUnknown(Species goal,const std::vector<Species>& owners,int count,SkillSupply& supply){
-        for(bool parent:{true,false})for(auto id:owners){
+    int takeUnknown(Species goal,const std::vector<Species>& owners,int count,SkillSupply& supply,
+                    const std::map<Species,int>& ownerDemand={}){
+        std::vector<Species> ordered=owners;
+        if(!ownerDemand.empty()){
+            std::stable_sort(ordered.begin(),ordered.end(),[&](Species a,Species b){
+                int da=ownerDemand.contains(a)?ownerDemand.at(a):0;
+                int db=ownerDemand.contains(b)?ownerDemand.at(b):0;
+                return da<db;
+            });
+        }
+        for(bool parent:{true,false})for(auto id:ordered){
             if(!count)return 0;
             int& available=parent?parents[goal][id]:free[id];
             int n=std::min({count,available,unknown[id]});
             if(n<=0)continue;
-            supply.picks.push_back({id,goal,0,-1,n,parent});
+            supply.picks.push_back({id,goal,0,-1,n,parent,false});
             unknown[id]-=n;available-=n;count-=n;
         }
         return count;
