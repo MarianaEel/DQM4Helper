@@ -2,7 +2,83 @@
 #include <cassert>
 #include <iostream>
 using namespace hud;
+static void testSkillAllocation(){
+    Book book;
+    book.activeSlot=1;
+    book.entries[1].label="来源怪";
+    book.entries[2].label="目标甲";
+    book.entries[3].label="目标乙";
+    book.entries[4].label="其他来源";
+    Recipe recipe;recipe.parents={1};
+    book.entries[2].recipes.push_back(recipe);
+    SkillContext ctx;
+    for(auto key:{L"火",L"水",L"炎",L"烈焰"}){
+        auto& node=ctx.talents[key];node.name=key;
+        if(key==std::wstring(L"火") || key==std::wstring(L"水"))node.owners={1};
+        else{
+            node.kind=SkillNode::evolve;node.requirement=L"合计 85 SP";
+            node.inputs={key==std::wstring(L"炎")?L"火":L"炎"};
+        }
+    }
+    Snapshot stock{};
+    stock.inventory={{1,{Record::recruited,1}},{2,{Record::unseen,0}},{3,{Record::unseen,0}}};
+    field::Pins goals;
+    auto refresh=[&]{book.refresh(stock,goals,&ctx);};
+    auto source=[&](const wchar_t* key)->const SkillSupply&{return book.skillRoutes.at(key).sources.at(key);};
+    goals.counts={{2,1}};goals.skills={L"火"};
+    refresh();
+    assert(book.parentAllocations.at(2).at(1)==1 && source(L"火").missing==1);
+    assert(book.skillSources.contains(1));
+    goals.toggleMonsterSkill(2,L"火");refresh();
+    assert(source(L"火").pending()==1 && source(L"火").picks.front().parent && book.skillSources.empty());
+    goals.counts[3]=1;goals.toggleMonsterSkill(3,L"火");refresh();
+    assert(source(L"火").pending()==1 && source(L"火").missing==1);
+    stock.inventory[1].owned=2;refresh();
+    assert(source(L"火").pending()==2 && book.skillSources.empty());
+    goals.counts[3]=2;refresh();
+    assert(book.skillRoutes.at(L"火").requested==3 && source(L"火").missing==1);
+    Individual unit;unit.uid=10;unit.species=1;unit.skills={{L"火",30},{L"水",50}};
+    Individual second=unit;second.uid=11;second.skills={{L"火",80}};
+    book.units={unit,second};goals={};goals.skills={L"火",L"水"};refresh();
+    assert(source(L"火").picks.front().uid==11 && source(L"水").picks.front().uid==10);
+    stock.inventory[1].owned=1;book.units={unit};refresh();
+    assert(source(L"火").confirmed()==1 && source(L"水").missing==1);
+    book.reserves[1]=1;book.dirty=true;refresh();
+    assert(source(L"火").missing==1 && book.sourceStock(ctx.talents.at(L"火"),stock)==0);
+    book.reserves.clear();
+    unit.party=1;second.reserved=true;
+    book.units={unit,second};stock.inventory[1].owned=2;goals.counts[2]=1;refresh();
+    assert(book.plan.missing.at(1)==1 && source(L"火").missing==1);
+    assert(source(L"水").missing==1 && book.planningKeep(1)==2);
+    unit.party=3;unit.skills={{L"炎",60}};
+    book.units={unit,second};goals={};goals.skills={L"烈焰"};refresh();
+    const auto& route=book.skillRoutes.at(L"烈焰");
+    assert(route.steps.size()==1 && route.sources.at(L"炎").picks.front().sp==60);
+    assert(!route.sources.contains(L"火") && book.skillSources.empty());
+    assert(std::any_of(book.lines.begin(),book.lines.end(),[](auto& l){return l.find(L"85 SP")!=std::wstring::npos;}));
+    goals.skills={L"火"};refresh();
+    assert(source(L"火").missing==1 && !source(L"火").pending());
+    unit.species=2;unit.skills={{L"火",10},{L"水",20}};book.units={unit};
+    stock.inventory[1].owned=0;stock.inventory[2].owned=1;
+    goals.counts[2]=1;goals.monsterSkills[2]={L"火",L"水"};refresh();
+    assert(source(L"火").onTarget==1 && source(L"水").onTarget==1 && book.skillSources.empty());
+    stock.inventory[2].owned=0;refresh();
+    assert(!source(L"火").onTarget && source(L"火").missing==1);
+    goals={};goals.skills={L"炎",L"烈焰"};ctx.talents.at(L"火").owners={1,4};refresh();
+    assert(book.fieldSkillNeeds.size()==1 && book.fieldSkillNeeds.at(L"火")==2);
+    assert(book.skillSources.size()==2);
+    stock.inventory[1].owned=2;refresh();
+    assert(book.fieldSkillNeeds.empty() && book.skillSources.empty());
+    stock.inventory[1].owned=1;book.units.clear();goals={};
+    goals.counts={{2,1},{3,1}};goals.monsterSkills={{2,{L"火"}},{3,{L"水"}}};
+    book.entries[2].recipes.clear();refresh();
+    assert(source(L"火").pending()==1 && source(L"水").missing==1);
+    book.priority=3;refresh();
+    assert(source(L"水").pending()==1 && source(L"火").missing==1);
+    std::cout<<"Shared parent and skill allocation, UID, protection, duplicate bindings, SP and replan OK\n";
+}
 int main(){
+    testSkillAllocation();
     GdiplusStartupInput input;ULONG_PTR token{};
     if(GdiplusStartup(&token,&input,nullptr)!=Ok)return 1;
     {
@@ -973,6 +1049,15 @@ int main(){
             assert(c.skillDrillStack.size()==1 && c.skillDrillStack.back()==L"黑暗爆炎ＳＰ");
             render(L"build/skill_tree_drill.png");
             c.act(Controls::drillSkillBack);assert(c.skillDrillStack.empty());
+            c.pins={};c.pins.skills={L"攻击力提升４"};
+            auto stocked=std::make_shared<Snapshot>(sample);
+            stocked->inventory[10004]={Record::recruited,1};
+            Individual carrier;carrier.species=10004;carrier.uid=17;carrier.skills={{L"攻击力提升２",140}};
+            c.book.activeSlot=1;c.book.units={carrier};c.book.reserves.clear();c.book.dirty=true;
+            c.frozen=stocked;c.page=0;c.populate();
+            assert(c.book.skillRoutes.at(L"攻击力提升４").steps.size()==2);
+            assert(c.book.skillRoutes.at(L"攻击力提升４").nextTraining.find(L"还差 60 SP")!=std::wstring::npos);
+            render(L"build/route-allocation.png");
             std::filesystem::remove(root/L"skills.txt");
             std::cout<<"Skill wishlist, monster builds, skill routes, focus filter and drill-down OK\n";
         }

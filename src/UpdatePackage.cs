@@ -14,7 +14,7 @@ using System.Windows.Forms;
 
 // The worker loads the launcher assembly into memory so the executable can be replaced.
 public static class UpdatePackage {
-    internal const string Number="0.21.2";
+    internal const string Number="0.22.0";
     public const string Version="v"+Number;
     const string Launcher="原野手记.exe";
     public const long MaxDownload=64L*1024*1024;

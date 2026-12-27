@@ -1390,8 +1390,8 @@ struct Controls : JournalPage {
                     bool isSkillGoal=book.skillGoalLines.contains(ridx);
                     bool isGoal=line.starts_with(L"目标") || line.starts_with(L"优先") || isSkillGoal;
                     if(isGoal)pill(g,{23,y-6,420,56},isSkillGoal?0xff183238:0xff1b2b40,isSkillGoal?0xff3c7a78:0xff3b5878);
-                    auto color=isGoal || line.starts_with(L"亲代已齐") || line.starts_with(L"有来源怪")?mint:
-                        line.starts_with(L"去驯服") || line.starts_with(L"还") || line.starts_with(L"请查看牧场") || line.starts_with(L"推荐亲代") || line.starts_with(L"另找亲代")?gold:white;
+                    auto color=isGoal || line.starts_with(L"亲代已齐") || line.starts_with(L"已分配") || line.starts_with(L"亲代传承") || line.starts_with(L"目标已掌握")?mint:
+                        line.starts_with(L"去驯服") || line.starts_with(L"还") || line.starts_with(L"请查看牧场") || line.starts_with(L"推荐亲代") || line.starts_with(L"另找亲代") || line.starts_with(L"待核技能")?gold:white;
                     auto arrow=line.find(L" → ");
                     if(arrow!=std::wstring::npos){
                         auto step=line.find(L".  ");
@@ -1834,14 +1834,24 @@ struct Controls : JournalPage {
                         auto it=std::find(art.talentOrder.begin(),art.talentOrder.end(),sname);
                         return it!=art.talentOrder.end()?int(it-art.talentOrder.begin()):-1;
                     };
+                    auto route=book.skillRoutes.find(skillTargets[routeSkillIdx]);
+                    auto supplyFor=[&](const std::wstring& key)->const SkillSupply*{
+                        if(route==book.skillRoutes.end() || !route->second.sources.contains(key))return nullptr;
+                        return &route->second.sources.at(key);
+                    };
                     auto drawSkillNode=[&](Box nb,const std::wstring& sname,bool isRoot){
                         Species owner=0;bool owned=false,hasSub=false,chance=false;
+                        auto supply=supplyFor(sname);
                         if(art.skillCtx.talents.contains(sname)){
                             const auto& nd=art.skillCtx.talents.at(sname);
                             hasSub=!nd.inputs.empty();
                             owner=book.bestSkillOwner(nd.owners,snap);
                             chance=nd.kind==SkillNode::random;
-                            owned=!chance && owner && book.usable(owner,snap)>0;
+                            if(supply){
+                                owned=!supply->missing && !supply->expanded && !supply->pending() &&
+                                      (supply->confirmed() || supply->onTarget);
+                                if(!supply->picks.empty())owner=supply->picks.front().species;
+                            }
                         }
                         DWORD col=owned?mint:hasSub?skyBlue:gold;
                         bool over=int(hits.size())==hover;
@@ -1854,10 +1864,14 @@ struct Controls : JournalPage {
                         pill(g,nb,over?0xff2e425c:0xff162133,over?white:col);
                         SolidBrush dot{Color(col)};g.FillEllipse(&dot,nb.x+8,nb.y+nb.h/2-3,6,6);
                         text(g,sname,nb.x+18,nb.y+(nb.h-14)/2-1,nb.w-22,nb.w<95?11:13,white,isRoot);
-                        if(!hasSub && !owner && !isRoot && art.skillCtx.talents.contains(sname)){
+                        if(!isRoot && supply && owned){
+                            text(g,supply->onTarget?L"目标已掌握":L"已分配",nb.x+4,nb.y+nb.h+3,nb.w-4,11,mint);
+                        }else if(!isRoot && supply && supply->pending() && !supply->missing){
+                            text(g,L"待核技能",nb.x+4,nb.y+nb.h+3,nb.w-4,11,gold);
+                        }else if(!hasSub && !owner && !isRoot && art.skillCtx.talents.contains(sname)){
                             text(g,art.skillCtx.talents.at(sname).sourceLabel(),nb.x+4,nb.y+nb.h+3,nb.w-4,11,gold);
                         }else if(!hasSub && owner && !isRoot){
-                            auto hint=chance?L"（随机）":!owned && book.reserve(owner)?L"（另找）":L"";
+                            auto hint=chance?L"（随机）":supply && supply->missing?L"（缺）":L"";
                             text(g,book.name(owner)+hint,nb.x+4,nb.y+nb.h+3,nb.w-4,11,owned?mint:gold);
                         }else if(!isRoot && hasSub){
                             text(g,L"点此展开 ›",nb.x+4,nb.y+nb.h+3,nb.w-4,10,skyBlue);
@@ -1867,15 +1881,25 @@ struct Controls : JournalPage {
                     drawSkillNode(rbox,rootSkill,true);
                     if(art.skillCtx.talents.contains(rootSkill)){
                         const auto& n0=art.skillCtx.talents.at(rootSkill);
-                        if(!n0.requirement.empty())text(g,n0.requirement,480,210,334,12,gold);
-                        if(n0.inputs.empty() && !n0.owners.empty()){
+                        auto rootSupply=supplyFor(rootSkill);
+                        if(!n0.requirement.empty() && (!rootSupply || rootSupply->expanded || rootSupply->missing))
+                            text(g,n0.requirement,480,210,334,12,gold);
+                        if(rootSupply && !rootSupply->expanded && !rootSupply->missing){
+                            std::wstring note=rootSupply->onTarget?L"目标已掌握，保留该技能":L"";
+                            if(!rootSupply->picks.empty()){
+                                const auto& pick=rootSupply->picks.front();
+                                note=(pick.uid?L"已分配  ":L"待核技能  ")+book.name(pick.species);
+                                if(pick.uid)note+=L" #"+std::to_wstring(pick.uid);
+                                if(pick.sp>=0)note+=L"  ·  已投 "+std::to_wstring(pick.sp)+L" SP";
+                            }
+                            text(g,note,480,248,334,13,rootSupply->pending()?gold:mint);
+                        }else if(n0.inputs.empty() && !n0.owners.empty()){
                             auto owner=book.bestSkillOwner(n0.owners,snap);
-                            auto hint=n0.kind==SkillNode::random?L"可能持有这项技能的怪物  ":
-                                book.reserve(owner) && !book.usable(owner,snap)?L"需另找亲代  ":L"来源怪物  ";
+                            auto hint=n0.kind==SkillNode::random?L"可能持有这项技能的怪物  ":L"另找来源怪  ";
                             text(g,hint+book.name(owner),480,248,334,13,soft);
                         }
                         const auto& inputs=book.chosenInputs(n0);
-                        int cnt=std::min(int(inputs.size()),2);
+                        int cnt=rootSupply && !rootSupply->expanded?0:std::min(int(inputs.size()),2);
                         for(int i=0;i<cnt;++i){
                             Box nb{cnt==1?556:(474+i*182),254,164,34};
                             connect(646,202,nb.x+nb.w/2,nb.y);
@@ -1883,7 +1907,8 @@ struct Controls : JournalPage {
                             if(art.skillCtx.talents.contains(inputs[i])){
                                 const auto& n1=art.skillCtx.talents.at(inputs[i]);
                                 const auto& sub=book.chosenInputs(n1);
-                                int c2=std::min(int(sub.size()),2);
+                                auto supply=supplyFor(inputs[i]);
+                                int c2=supply && !supply->expanded?0:std::min(int(sub.size()),2);
                                 for(int j=0;j<c2;++j){
                                     Box sb{c2==1?(nb.x+12):(nb.x+j*84),346,c2==1?140:80,32};
                                     connect(nb.x+nb.w/2,nb.y+nb.h,sb.x+sb.w/2,sb.y);
@@ -1891,12 +1916,18 @@ struct Controls : JournalPage {
                                 }
                             }
                         }
-                        if(n0.optionalPair())
+                        if(route!=book.skillRoutes.end() && !route->second.nextTraining.empty())
+                            text(g,route->second.nextTraining,480,432,334,13,gold,true);
+                        else if(n0.optionalPair())
                             text(g,n0.kind==SkillNode::requiredPair?L"必须有全体恢复，另一项可选ＨＰ恢复或异常解除":L"任选两项点满即可。上方优先推荐牧场已有的组合。",480,432,334,12,soft);
                     }
+                    if(route!=book.skillRoutes.end()){
+                        text(g,L"本目标用料    "+route->second.summary(),480,461,334,13,white,true);
+                        text(g,L"主力和保留个体不作亲代，待核项请查看牧场。",480,487,334,12,soft);
+                    }
                     SolidBrush dm{Color(mint)},dg{Color(gold)},ds{Color(skyBlue)};
-                    g.FillEllipse(&dm,480,523,7,7);text(g,L"有来源怪",492,518,86,12,soft);
-                    g.FillEllipse(&dg,586,523,7,7);text(g,L"待获取",598,518,74,12,soft);
+                    g.FillEllipse(&dm,480,523,7,7);text(g,L"已确认",492,518,86,12,soft);
+                    g.FillEllipse(&dg,586,523,7,7);text(g,L"待核或缺",598,518,74,12,soft);
                     g.FillEllipse(&ds,680,523,7,7);text(g,L"需先合成",692,518,64,12,soft);
                 }else{
                     auto pickRec=[&](Species id)->const Recipe*{
@@ -1912,7 +1943,8 @@ struct Controls : JournalPage {
                     auto drawNode=[&](Box nb,const std::wstring& label,Species id,const std::wstring& note={},bool root=false){
                         const auto st=frozen?frozen->lookup(id):Stock{};
                         // Repeated parents need distinct copies even in the diagram.
-                        bool available=root?st.owned.value_or(0)>0:id && frozen && ++drawn[id]<=book.usable(id,*frozen);
+                        bool available=root?st.owned.value_or(0)>0:id && frozen && book.parentAllocations.contains(rootId) &&
+                            book.parentAllocations.at(rootId).contains(id) && ++drawn[id]<=book.parentAllocations.at(rootId).at(id);
                         DWORD col=!id?skyBlue:available?mint:gold;
                         bool over=int(hits.size())==hover;
                         if(id)hits.push_back({nb,jump,id});
@@ -1920,8 +1952,8 @@ struct Controls : JournalPage {
                         SolidBrush dot{Color(col)};g.FillEllipse(&dot,nb.x+8,nb.y+nb.h/2-3,6,6);
                         text(g,label,nb.x+18,nb.y+(nb.h-14)/2-1,nb.w-22,nb.w<95?11:13,white,id==rootId);
                         std::wstring syn=note;
-                        if(!root && id && book.reserve(id) && !available)
-                            syn=st.owned?L"保留 "+std::to_wstring(book.reserve(id))+L" · 另找":L"库存未知";
+                        if(!root && id && book.planningKeep(id) && !available)
+                            syn=st.owned?L"保护 "+std::to_wstring(book.planningKeep(id))+L" · 另找":L"库存未知";
                         if(syn.empty() && id && book.synergyNotes.contains(id))syn=L"★ "+book.synergyNotes.at(id);
                         if(!syn.empty())text(g,syn,nb.x+2,nb.y+nb.h+2,nb.w-2,11,col);
                         return available;

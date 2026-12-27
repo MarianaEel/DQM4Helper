@@ -1,0 +1,115 @@
+#pragma once
+#include "ranch.hpp"
+
+namespace hud {
+using ParentStock = std::map<Species,std::map<Species,int>>;
+
+struct SkillPick {
+    Species species,goal;
+    uint32_t uid;
+    int sp, count;
+    bool parent;
+};
+struct SkillSupply {
+    int missing=0, expanded=0, onTarget=0;
+    std::vector<SkillPick> picks;
+    int confirmed()const{
+        return int(std::count_if(picks.begin(),picks.end(),[](const auto& p){return p.uid!=0;}));
+    }
+    int pending()const{
+        int n=0;
+        for(const auto& pick:picks)if(!pick.uid)n+=pick.count;
+        return n;
+    }
+};
+struct SkillRoute {
+    std::map<std::wstring,SkillSupply> sources;
+    std::vector<std::wstring> steps;
+    int requested=0;
+    std::wstring nextTraining;
+    std::wstring summary()const{
+        int ready=0,pending=0,missing=0;
+        for(const auto& [key,row]:sources){
+            ready+=row.confirmed()+row.onTarget;
+            pending+=row.pending();
+            missing+=row.missing;
+        }
+        return L"已确认 "+std::to_wstring(ready)+L"    待核技能 "+std::to_wstring(pending)+L"    还缺 "+std::to_wstring(missing);
+    }
+};
+
+// Monster routes already account for kept copies and breeding parents by species.
+// A parent can pass one skill to its own target. Never lend it to another route.
+struct SkillPool {
+    std::map<Species,int> free,unknown;
+    ParentStock parents;
+    std::map<std::wstring,std::vector<const Individual*>> carriers;
+    std::map<Species,std::map<std::wstring,int>> onTarget;
+    std::set<uint32_t> taken;
+
+    static bool protectedUnit(const Individual& u){return u.reserved || u.party==1;}
+    SkillPool(const RanchProfile& ranch,const Snapshot& s,const field::Pins& pins,
+              const std::map<Species,int>& used,const ParentStock& parentsByGoal):parents(parentsByGoal){
+        for(const auto& [id,row]:s.inventory){
+            const int n=row.owned.value_or(0);
+            free[id]=std::max(0,n-(used.contains(id)?used.at(id):0));
+            unknown[id]=n;
+        }
+        if(!ranch.hasProfile() || ranch.waitingForSave)return;
+        std::map<Species,std::vector<const Individual*>> targets;
+        for(const auto& u:ranch.units){
+            if(!u.uid || s.lookup(u.species).owned.value_or(0)<=0)continue;
+            --unknown[u.species];
+            if(pins.counts.contains(u.species) && pins.monsterSkills.contains(u.species))
+                targets[u.species].push_back(&u);
+            if(!protectedUnit(u))for(const auto& skill:u.skills)carriers[skill.name].push_back(&u);
+        }
+        // Choose the same retained individuals for all skills on a monster.
+        // Locked copies must count towards the goal first to keep the stock balance exact.
+        for(auto& [id,candidates]:targets){
+            auto score=[&](const Individual* u){
+                int n=protectedUnit(*u)?4:0;
+                for(const auto& key:pins.monsterSkills.at(id))if(u->hasSkill(key))++n;
+                return n;
+            };
+            std::stable_sort(candidates.begin(),candidates.end(),[&](auto a,auto b){return score(a)>score(b);});
+            int left=std::min(pins.counts.at(id),s.lookup(id).owned.value_or(0));
+            for(auto u:candidates){
+                if(left<=0)break;
+                if(!taken.insert(u->uid).second)continue;
+                --left;
+                for(const auto& skill:u->skills)++onTarget[id][skill.name];
+            }
+        }
+    }
+    int take(Species goal,const std::wstring& key,int count,SkillSupply& supply){
+        auto& shared=parents[goal];
+        auto& candidates=carriers[key];
+        std::stable_sort(candidates.begin(),candidates.end(),[&](auto a,auto b){
+            bool pa=shared[a->species]>0,pb=shared[b->species]>0;
+            return pa!=pb?pa:a->skillSp(key)>b->skillSp(key);
+        });
+        for(auto u:candidates){
+            if(!count)break;
+            auto id=u->species;
+            bool parent=shared[id]>0;
+            if((!parent && free[id]<=0) || !taken.insert(u->uid).second)continue;
+            --(parent?shared[id]:free[id]);
+            supply.picks.push_back({id,goal,u->uid,u->skillSp(key),1,parent});
+            --count;
+        }
+        return count;
+    }
+    int takeUnknown(Species goal,const std::vector<Species>& owners,int count,SkillSupply& supply){
+        for(bool parent:{true,false})for(auto id:owners){
+            if(!count)return 0;
+            int& available=parent?parents[goal][id]:free[id];
+            int n=std::min({count,available,unknown[id]});
+            if(n<=0)continue;
+            supply.picks.push_back({id,goal,0,-1,n,parent});
+            unknown[id]-=n;available-=n;count-=n;
+        }
+        return count;
+    }
+};
+}
