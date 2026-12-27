@@ -1,0 +1,136 @@
+#pragma once
+#include "local.hpp"
+#include <cstring>
+#include <set>
+#include <span>
+
+namespace dqm4::v1::ranch {
+constexpr uint32_t magic = 0x3152444D; // 'MDR1'
+constexpr size_t maxUnits = 1024;
+constexpr size_t maxSkills = 384;
+
+struct SaveIdentity {
+    uint64_t saveHash = 0;
+    uint32_t playSeconds = 0;
+    uint32_t valid = 0;
+    char slotName[48]{};
+    char protagonist[48]{};
+    char steamUser[32]{};
+};
+
+struct Unit {
+    uint32_t uid = 0;
+    uint32_t rawSpecies = 0;
+    uint8_t party = 0;      // 1=main, 2=bench, 3=paddock
+    uint8_t size = 0;       // 0=unknown, 1=S, 2=L
+    int16_t level = -1;     // -1=unknown, 1..100
+    int16_t plus = -1;      // -1=unknown, 0..100
+    uint16_t unspentSp = 0;
+    int16_t skillId[3]{-1,-1,-1};
+    int16_t skillSp[3]{-1,-1,-1};
+    char nickname[48]{};
+};
+
+struct Frame {
+    uint32_t tag = 0, bytes = 0, origin = 0, count = 0;
+    uint64_t session = 0, sequence = 0, time = 0;
+    uint32_t skillCount = 0, reserved = 0;
+    SaveIdentity save{};
+    char skillNames[maxSkills][48]{};
+    Unit units[maxUnits]{};
+};
+
+#ifdef DQM4_ISOLATED_TEST
+constexpr auto channel = L"Local\\DQM4.tests.ranch.1";
+constexpr auto gate = L"Local\\DQM4.tests.ranch.lock";
+#else
+constexpr auto channel = L"Local\\DQM4.Companion.ranch.1";
+constexpr auto gate = L"Local\\DQM4.Companion.ranch.lock";
+#endif
+
+inline uint64_t fnv1a64(std::string_view text, uint64_t seed = 14695981039346656037ULL) {
+    uint64_t h = seed;
+    for(unsigned char c : text){
+        h ^= c;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+inline bool terminated(const char* buf, size_t n) {
+    return std::memchr(buf, '\0', n) != nullptr;
+}
+
+inline bool valid(const Frame& f, const Snapshot& s, uint64_t now) {
+    if(!s.inField || !s.session || !s.sequence || f.tag != magic || f.bytes != sizeof(Frame)
+       || f.count > maxUnits || f.skillCount > maxSkills || f.origin != uint32_t(s.origin)
+       || f.session != s.session || now < f.time || now - f.time >= 5000) return false;
+    if(f.save.valid > 1 || !terminated(f.save.slotName, sizeof(f.save.slotName))
+       || !terminated(f.save.protagonist, sizeof(f.save.protagonist))
+       || !terminated(f.save.steamUser, sizeof(f.save.steamUser))) return false;
+    if(f.save.valid && !f.save.saveHash) return false;
+    for(uint32_t i = 0; i < f.skillCount; ++i)
+        if(!terminated(f.skillNames[i], sizeof(f.skillNames[i]))) return false;
+    std::set<uint32_t> uids;
+    for(uint32_t i = 0; i < f.count; ++i) {
+        const auto& u = f.units[i];
+        if(!u.uid || !uids.insert(u.uid).second || !u.rawSpecies || u.rawSpecies >= 10000) return false;
+        if(u.party < 1 || u.party > 3 || u.size > 2) return false;
+        if(u.level < -1 || u.level == 0 || u.level > 100 || u.plus < -1 || u.plus > 100) return false;
+        if(!terminated(u.nickname, sizeof(u.nickname))) return false;
+        for(int k = 0; k < 3; ++k) {
+            if(u.skillId[k] < -1 || u.skillId[k] >= int(maxSkills)) return false;
+            if(u.skillId[k] >= 0 && (u.skillSp[k] < -1 || u.skillSp[k] > 200)) return false;
+        }
+    }
+    return true;
+}
+
+class Source {
+    wire::Handle lock{CreateMutexW(nullptr, FALSE, gate)}, file{nullptr};
+    void* dst = nullptr;
+public:
+    Source() {
+        if(!lock.h) return;
+        wire::Guard hold(lock.h);
+        if(hold.result != WAIT_OBJECT_0 && hold.result != WAIT_ABANDONED) return;
+        file.h = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(Frame), channel);
+        if(!file.h || GetLastError() == ERROR_ALREADY_EXISTS) return;
+        dst = MapViewOfFile(file.h, FILE_MAP_WRITE, 0, 0, sizeof(Frame));
+    }
+    ~Source() { if(dst) UnmapViewOfFile(dst); }
+    bool send(const Snapshot& s, Frame& f) {
+        if(!dst) return false;
+        f.tag = magic;
+        f.bytes = sizeof(Frame);
+        f.origin = uint32_t(s.origin);
+        f.session = s.session;
+        f.sequence = s.sequence;
+        f.time = GetTickCount64();
+        if(!valid(f, s, f.time)) return false;
+        wire::Guard hold(lock.h, 0);
+        if(hold.result != WAIT_OBJECT_0 && hold.result != WAIT_ABANDONED) return false;
+        std::memcpy(dst, &f, sizeof(Frame));
+        return true;
+    }
+};
+
+class Reader {
+    uint64_t retry = 0;
+public:
+    bool read(const Snapshot& s, Frame& f) {
+        if(!s.inField || GetTickCount64() < retry) return false;
+        wire::Handle lock(OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, gate));
+        if(!lock.h) { retry = GetTickCount64() + 1000; return false; }
+        wire::Guard hold(lock.h, 0);
+        if(hold.result != WAIT_OBJECT_0) return false;
+        wire::Handle file(OpenFileMappingW(FILE_MAP_READ, FALSE, channel));
+        if(!file.h) return false;
+        auto src = MapViewOfFile(file.h, FILE_MAP_READ, 0, 0, sizeof(Frame));
+        if(!src) return false;
+        std::memcpy(&f, src, sizeof(Frame));
+        UnmapViewOfFile(src);
+        return valid(f, s, GetTickCount64());
+    }
+};
+}

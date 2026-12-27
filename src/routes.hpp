@@ -1,5 +1,5 @@
 #pragma once
-#include "pins.hpp"
+#include "ranch.hpp"
 #include "../include/dqm4/catalog.hpp"
 #include <functional>
 #include <set>
@@ -21,7 +21,7 @@ struct Entry {
 struct Plan {
     std::map<Species,int> used,missing;
     std::vector<std::wstring> steps;
-    struct Step {Species result; bool stocked;};
+    struct Step {Species result; bool stocked; size_t recipe;};
     std::vector<Step> actions;
     std::map<std::string,int> families;
     int unmet=0;
@@ -43,7 +43,7 @@ struct SkillNode {
 struct SkillContext {
     std::map<std::wstring,SkillNode> talents;
 };
-struct Book {
+struct Book : RanchProfile {
     static constexpr Species offset=10000;
     std::map<Species,Entry> entries;
     std::map<std::string,Species> byName;
@@ -71,6 +71,48 @@ struct Book {
     ULONGLONG checkAt=0;
     std::map<Species,int> previous;
     std::vector<std::wstring> previousSkills;
+    int reserve(Species id)const{
+        return reserveCount(id);
+    }
+    size_t reservedSpeciesCount()const{
+        std::set<Species> ids;
+        for(auto [id,n]:reserves)if(n>0)ids.insert(id);
+        if(hasProfile())for(const auto& u:units)if(u.reserved)ids.insert(u.species);
+        return ids.size();
+    }
+    int usable(Species id,const Snapshot& s)const{
+        return std::max(0,s.lookup(id).owned.value_or(0)-reserve(id));
+    }
+    bool loadReserves(const std::filesystem::path& dir){
+        bool ok=loadProfileData(dir,activeSlot,autoSaveHash,[&](Species id){return entries.contains(id);},entries.size());
+        dirty=true;
+        return ok;
+    }
+    bool loadProfile(const std::filesystem::path& dir){
+        auto sel=loadActiveSelection(dir);
+        activeSlot=sel.slot;
+        autoSaveHash=sel.autoHash;
+        autoLabel=sel.label;
+        auto split=autoLabel.find(L" · ");
+        autoProtagonist=split==std::wstring::npos?autoLabel:autoLabel.substr(0,split);
+        autoSlotName=split==std::wstring::npos?L"":autoLabel.substr(split+3);
+        return loadReserves(dir);
+    }
+    bool switchProfile(const std::filesystem::path& dir,int slot){
+        if(slot<0 || slot>maxSlots)return false;
+        activeSlot=slot;autoSaveHash=0;autoLabel.clear();autoProtagonist.clear();autoSlotName.clear();
+        bool ok=loadReserves(dir);
+        saveActiveSlot(dir,slot);
+        return ok;
+    }
+    bool syncLive(const std::filesystem::path& dir,const ranch::Frame& frame,bool& loadErr){
+        bool changed=syncLiveFrame(dir,frame,aliases,[&](Species id){return entries.contains(id);},entries.size(),loadErr);
+        if(changed)dirty=true;
+        return changed;
+    }
+    bool saveReserves(const std::filesystem::path& dir)const{
+        return saveCurrent(dir);
+    }
     static std::wstring family(const std::string& f){
         static const std::map<std::string,std::wstring> names={{"beast",L"魔兽"},{"dragon",L"龙"},{"nature",L"自然"},
           {"material",L"物质"},{"demon",L"恶魔"},{"undead",L"丧尸"},{"slime",L"史莱姆"},{"unknown",L"？？？"}};
@@ -171,7 +213,7 @@ struct Book {
             if(!remaining.contains(id)){
                 auto owned=snap->lookup(id).owned;
                 if(!owned)unknown=true;
-                remaining[id]=owned.value_or(0);
+                remaining[id]=usable(id,*snap);
             }
             if(--remaining[id]<0)++missing;
         }
@@ -180,7 +222,7 @@ struct Book {
             for(auto& [id,entry]:entries)if(entry.family==f){
                 auto owned=snap->lookup(id).owned;
                 if(!owned){partial=true;continue;}
-                if(!remaining.contains(id))remaining[id]=*owned;
+                if(!remaining.contains(id))remaining[id]=usable(id,*snap);
                 if(remaining[id]>0){--remaining[id];found=true;break;}
             }
             if(!found){unknown|=partial;++missing;}
@@ -231,7 +273,7 @@ struct Book {
                 if(rec.parents.empty()){description+=L"（核对 "+wide(rec.rank)+L" 级条件）";trial.cost+=6;}
             }
             trial.cost+=rec.parents.size()==4?3:1;
-            trial.actions.push_back({id,trial.unmet==p.unmet && trial.steps.size()==p.steps.size()});
+            trial.actions.push_back({id,trial.unmet==p.unmet && trial.steps.size()==p.steps.size(),ri});
             if(!rec.condition.empty())description+=L"   "+rec.condition;
             trial.steps.push_back(description+L" → "+name(id));
             if(!best || trial.cost<best->cost)best=std::move(trial);
@@ -248,7 +290,7 @@ struct Book {
         if(!entries.contains(oid))return -1;
         const auto& e=entries.at(oid);
         int score=0;
-        if(s.lookup(oid).owned.value_or(0)>0)score+=1000;
+        if(usable(oid,s)>0)score+=1000;
         if(!e.locations.empty())score+=200;
         score+=(12-rankScore(e.rank))*10;
         return score;
@@ -275,10 +317,21 @@ struct Book {
         if(n.inputs.empty())++leaves[key];
         else for(const auto& sub:chosenInputs(n))countSources(sk,sub,leaves,depth+1);
     }
-    static int sourceStock(const SkillNode& node,const Snapshot& s){
+    int sourceStock(const SkillNode& node,const Snapshot& s)const{
         int total=0;
         if(node.kind!=SkillNode::random)
-            for(auto id:node.owners)total+=s.lookup(id).owned.value_or(0);
+            for(auto id:node.owners)total+=usable(id,s);
+        if(hasProfile()){
+            for(const auto& u:units){
+                if(u.reserved || !u.hasSkill(node.name))continue;
+                auto owned=s.lookup(u.species).owned;
+                if(owned && *owned<=0)continue;
+                bool countedByOwner=node.kind!=SkillNode::random &&
+                    std::find(node.owners.begin(),node.owners.end(),u.species)!=node.owners.end() &&
+                    usable(u.species,s)>0;
+                if(!countedByOwner)++total;
+            }
+        }
         return total;
     }
     // Score each legal pair by the stock needed for its entire prerequisite tree.
@@ -361,7 +414,7 @@ struct Book {
                 auto cur=familySkillPick.find(fam);
                 auto scoreOf=[&](Species x){
                     int sc=0;
-                    if(s.lookup(x).owned.value_or(0)>0)sc+=1000;
+                    if(usable(x,s)>0)sc+=1000;
                     if(entries.contains(x) && !entries.at(x).locations.empty())sc+=200;
                     if(entries.contains(x))sc+=(12-rankScore(entries.at(x).rank))*10;
                     return sc;
@@ -377,6 +430,15 @@ struct Book {
             return a.second-s.lookup(a.first).owned.value_or(0)<b.second-s.lookup(b.first).owned.value_or(0);
         });
         for(auto [id,n]:order)plan.used[id]=std::min(n,s.lookup(id).owned.value_or(0));
+        // A protected copy can fulfil a collection goal. Block it only once, before
+        // solving any goal, so exact parents and family picks share the same limit.
+        std::set<Species> protectedSpecies;
+        for(auto [id,n]:reserves)if(n>0)protectedSpecies.insert(id);
+        if(hasProfile())for(const auto& u:units)if(u.reserved)protectedSpecies.insert(u.species);
+        for(auto id:protectedSpecies){
+            int held=std::min(reserve(id),s.lookup(id).owned.value_or(0));
+            if(held>0)plan.used[id]=std::max(plan.used[id],held);
+        }
         int remaining=80;
         for(auto [id,n]:order){
             std::wstring mgroup=L"M:"+std::to_wstring(id);
@@ -415,6 +477,7 @@ struct Book {
                     else if(!info.notice.empty())tip=info.notice;
                     if(synergyNotes.contains(x))
                         tip=(tip.empty()?L"":tip+L"  ·  ")+L"可继承「"+synergyNotes.at(x)+L"」";
+                    if(reserve(x))tip=L"保留 "+std::to_wstring(reserve(x))+L" 只"+(tip.empty()?L"":L"  ·  "+tip);
                     if(!tip.empty())tips[lines.size()]=tip;
                 }
                 auto prefix=!s.lookup(x).owned?L"请查看牧场   ":
@@ -429,7 +492,7 @@ struct Book {
                 if(familySkillPick.contains(f)){
                     auto [recId,recSkill]=familySkillPick.at(f);
                     links[lines.size()]=recId;
-                    tips[lines.size()]=L"选"+name(recId)+L"作亲代，可继承「"+recSkill+L"」";
+                    tips[lines.size()]=L"可另找"+name(recId)+L"作亲代，核对「"+recSkill+L"」";
                 }
                 pushLine(fline,mgroup);
             }
@@ -483,6 +546,15 @@ struct Book {
                     auto lit=sk->talents.find(leaf);
                     if(lit==sk->talents.end())continue;
                     const auto& node=lit->second;
+                    auto conf=confirmSkill(leaf,&s);
+                    if(conf.usableCount>0 && entries.contains(conf.bestSpecies)){
+                        links[lines.size()]=conf.bestSpecies;
+                        auto spNote=conf.bestSp>=0?L"  ·  SP "+std::to_wstring(conf.bestSp):L"";
+                        auto qty=copies>1?L" ×"+std::to_wstring(copies):L"";
+                        tips[lines.size()]=L"已确认掌握  "+leaf+qty+spNote+L"  ·  "+activeLabel();
+                        pushLine(L"已确认掌握   "+name(conf.bestSpecies)+L" #"+std::to_wstring(conf.bestUid),sgroup);
+                        continue;
+                    }
                     Species best=bestSkillOwner(node.owners,s);
                     if(best){
                         links[lines.size()]=best;
@@ -495,7 +567,7 @@ struct Book {
                         bool chance=node.kind==SkillNode::random;
                         auto qty=copies>1?L" ×"+std::to_wstring(copies):L"";
                         tips[lines.size()]=(chance?L"随机技能  ":L"固有技能  ")+leaf+qty+(loc.empty()?L"":L"  ·  "+loc);
-                        pushLine((chance?L"可能持有   ":owned?L"牧场已有   ":L"推荐亲代   ")+name(best),sgroup);
+                        pushLine((chance?L"可能持有   ":owned?L"有来源怪   ":reserve(best) && !usable(best,s)?L"另找亲代   ":L"推荐亲代   ")+name(best),sgroup);
                     }else{
                         auto hint=node.requirement.empty()?L"获取途径待核":node.requirement;
                         tips[lines.size()]=hint;

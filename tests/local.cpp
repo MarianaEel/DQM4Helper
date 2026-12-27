@@ -5,6 +5,7 @@
 #endif
 #include "../src/retail_bridge.hpp"
 #include "../include/dqm4/treasure.hpp"
+#include "../include/dqm4/ranch_wire.hpp"
 #include <cassert>
 #include <iostream>
 using namespace dqm4::internal;
@@ -40,6 +41,32 @@ int main(){
             pot[0].x=2;assert(!src.send(s,2,pot));
             s.inField=false;assert(!objects.read(s,frame));
             std::cout<<"Container transport, expiry, origin, pickup and floor switch OK\n";
+        }
+        {
+            using namespace ranch;
+            ranch::Reader rReader;ranch::Source rSrc;
+            auto s=*view.data;
+            auto tx=std::make_unique<ranch::Frame>();
+            auto rx=std::make_unique<ranch::Frame>();
+            tx->save.valid=1;
+            tx->save.playSeconds=15800;
+            strcpy_s(tx->save.slotName,"default_slot");
+            strcpy_s(tx->save.protagonist,"\xE7\x9A\xAE\xE8\x90\xA8\xE7\xBD\x97");
+            tx->save.saveHash=fnv1a64("default_slot|p");
+            tx->skillCount=27;
+            strcpy_s(tx->skillNames[6],"\xE5\x9C\xB0\xE4\xB9\x8B\xE5\xBF\x83");
+            strcpy_s(tx->skillNames[26],"\xE5\x8F\xB2\xE8\x8E\xB1\xE5\xA7\x86\xE6\xBA\x90\xE5\x8A\x9B");
+            tx->count=2;
+            tx->units[0]={3,226,1,1,8,0,8,{6,-1,-1},{10,-1,-1},"sand"};
+            tx->units[1]={6,226,3,1,5,0,12,{6,-1,-1},{0,-1,-1},"sand2"};
+            assert(rSrc.send(s,*tx) && rReader.read(s,*rx) && rx->count==2 && rx->save.valid==1);
+            assert(rx->units[0].skillSp[0]==10 && rx->units[1].skillSp[0]==0);
+            assert(!ranch::valid(*rx,s,rx->time+5000));
+            s.origin=Origin::replay;assert(!rReader.read(s,*rx));s.origin=Origin::steam;
+            ++s.session;assert(!rReader.read(s,*rx));--s.session;
+            tx->units[1].uid=3;assert(!rSrc.send(s,*tx));
+            tx->units[1].uid=6;tx->save.saveHash=0;assert(!rSrc.send(s,*tx));
+            std::cout<<"Ranch transport, save identity, expiry and validation OK\n";
         }
         assert(!bridge.frame(meta,cam,{&m,1}));
         meta.sequence=2;meta.inField=false;

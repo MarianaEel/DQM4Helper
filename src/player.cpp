@@ -1,6 +1,7 @@
 #include "sprites.hpp"
 #include "pins.hpp"
 #include "../include/dqm4/local.hpp"
+#include "../include/dqm4/ranch_wire.hpp"
 #include <iostream>
 #include <fcntl.h>
 #include <io.h>
@@ -11,23 +12,39 @@
 namespace {
 using namespace dqm4::v1;
 // Persist one complete observation, never merge stock across saves or sessions.
-bool saveStock(const std::filesystem::path& dir,const hud::Book& book,const Snapshot& s){
+bool saveStock(const std::filesystem::path& target,const std::map<Species,hud::Entry>& entries,const Snapshot& s,const std::vector<hud::Individual>& syncedUnits={}){
     if(!s.inField || s.origin!=Origin::steam)return false;
     std::ostringstream rows;
     int count=0;
-    for(auto& [id,row]:s.inventory)if(book.entries.contains(id) && (row.owned || row.record!=Record::unknown)){
+    for(auto& [id,row]:s.inventory)if(entries.contains(id) && (row.owned || row.record!=Record::unknown)){
         rows<<id<<' '<<int(row.record)<<' '<<row.owned.value_or(-1)<<'\n';++count;
     }
     if(!count)return false;
+    std::ostringstream unitRows;
+    int unitCount=0;
+    for(const auto& u:syncedUnits){
+        if(!u.synced || !entries.contains(u.species))continue;
+        unitRows<<"UNIT "<<u.uid<<' '<<u.species<<' '<<u.party<<' '<<u.size<<' '
+                <<u.level<<' '<<u.plus<<' '<<u.unspentSp<<' '
+                <<std::quoted(field::Pins::toUtf8(u.nickname))<<' '<<u.skills.size();
+        for(const auto& sk:u.skills)unitRows<<' '<<std::quoted(field::Pins::toUtf8(sk.name))<<' '<<sk.sp;
+        unitRows<<'\n';
+        ++unitCount;
+    }
     SYSTEMTIME t{};GetLocalTime(&t);
-    auto tmp=dir/L"ranch.tmp";
+    auto tmp=target;tmp+=L".tmp";
     std::ofstream out(tmp);
     out<<"DQM4-26482399 "<<t.wYear<<' '<<t.wMonth<<' '<<t.wDay<<' '<<t.wHour<<' '<<t.wMinute<<' '<<count<<'\n'<<rows.str();
+    if(unitCount)out<<"UNITS "<<unitCount<<'\n'<<unitRows.str();
     out.close();
-    return out && MoveFileExW(tmp.c_str(),(dir/L"ranch.txt").c_str(),MOVEFILE_REPLACE_EXISTING);
+    return out && MoveFileExW(tmp.c_str(),target.c_str(),MOVEFILE_REPLACE_EXISTING);
+}
+bool saveStock(const std::filesystem::path& dir,const hud::Book& book,const Snapshot& s){
+    return saveStock(book.currentSnapshotPath(dir),book.entries,s,book.liveRanch?book.units:std::vector<hud::Individual>{});
 }
 std::shared_ptr<Snapshot> loadStock(const std::filesystem::path& dir,hud::Controls& ui){
-    std::ifstream in(dir/L"ranch.txt");
+    ui.stockStamp.clear();
+    std::ifstream in(ui.book.currentSnapshotPath(dir));
     std::string tag;int y,m,d,h,min,n;
     if(!(in>>tag>>y>>m>>d>>h>>min>>n) || tag!="DQM4-26482399" || n<1 || n>int(ui.book.entries.size())
        || y<2020 || y>9999 || m<1 || m>12 || d<1 || d>31 || h<0 || h>23 || min<0 || min>59)return {};
@@ -37,6 +54,36 @@ std::shared_ptr<Snapshot> loadStock(const std::filesystem::path& dir,hud::Contro
         if(!(in>>id>>record>>value) || !ui.book.entries.contains(id) || s->inventory.contains(id)
             || record<0 || record>3 || value< -1 || value>99999)return {};
         auto& row=s->inventory[id];row.record=Record(record);if(value>=0)row.owned=value;
+    }
+    std::string extraTag;int unitCount=0;
+    if(ui.book.hasProfile() && !ui.book.liveRanch && (in>>extraTag>>unitCount) && extraTag=="UNITS" &&
+       unitCount>0 && unitCount<=int(ranch::maxUnits)){
+        std::vector<hud::Individual> cachedUnits;
+        std::set<uint32_t> seen;
+        bool ok=true;
+        for(int i=0;i<unitCount;++i){
+            std::string utag,nickUtf8;
+            hud::Individual u{};
+            size_t skCount=0;
+            if(!(in>>utag>>u.uid>>u.species>>u.party>>u.size>>u.level>>u.plus>>u.unspentSp>>std::quoted(nickUtf8)>>skCount)
+               || utag!="UNIT" || !u.uid || !seen.insert(u.uid).second || !ui.book.entries.contains(u.species)
+               || u.party<1 || u.party>3 || u.size<0 || u.size>2 || u.level<-1 || u.level==0 || u.level>100
+               || u.plus<-1 || u.plus>100 || u.unspentSp<-1 || u.unspentSp>9999 || skCount>3){ok=false;break;}
+            u.synced=true;
+            u.nickname=field::Pins::fromUtf8(nickUtf8);
+            for(size_t k=0;k<skCount;++k){
+                std::string sname;int sp=-1;
+                if(!(in>>std::quoted(sname)>>sp) || sname.empty() || sp<-1 || sp>200){ok=false;break;}
+                u.skills.push_back({field::Pins::fromUtf8(sname),sp});
+            }
+            if(!ok)break;
+            cachedUnits.push_back(std::move(u));
+        }
+        if(ok){
+            ui.book.units=std::move(cachedUnits);
+            ui.book.applyReservedUnitKeys();
+            ui.book.dirty=true;
+        }
     }
     wchar_t stamp[40];swprintf_s(stamp,L"快照 %02d/%02d %02d:%02d",m,d,h,min);
     ui.stockStamp=stamp;
@@ -55,10 +102,23 @@ int controlTest(){
     s->inventory[1]={Record::recruited,2};
     ui.show(GetDesktopWindow(),s);
     ui.game=nullptr;
+    // Keep the native window responsive during the synchronous test. A long run without
+    // pumping messages can leave Windows displaying a stale frame after a resize.
+    auto pumpTestWindow=[](){
+        MSG msg{};
+        while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
+            // The test drives the window with SendMessage. Ignore incidental desktop input.
+            if((msg.message>=WM_MOUSEFIRST && msg.message<=WM_MOUSELAST) ||
+               (msg.message>=WM_KEYFIRST && msg.message<=WM_KEYLAST) || msg.message==WM_TIMER)continue;
+            DispatchMessageW(&msg);
+        }
+    };
     auto click=[&](int x,int y){
         SendMessageW(ui.hwnd,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(int(x*ui.zoom),int(y*ui.zoom)));
+        pumpTestWindow();
     };
     auto press=[&](int action){
+        pumpTestWindow();
         for(const auto& hit:ui.hits)if(hit.action==action){
             auto b=hit.rect;
             click(b.x+b.w/2,b.y+b.h/2);
@@ -96,7 +156,16 @@ int controlTest(){
     if(!press(ui.setEffect+1) || !press(ui.setScope+1) || ui.skillIds.size()!=34)return 41;
     if(!press(ui.clearFilter) || ui.skillIds.size()!=318)return 42;
     SetWindowTextW(ui.search,L"群奶");
-    if(ui.skillIds.size()!=34 || ui.art.talentOrder.at(ui.previewSkill)!=L"白龙王")return 43;
+    if(ui.skillIds.size()!=34 || !ui.skillMatches.at(ui.previewSkill).wild)return 43;
+    if(!press(ui.sortMenu) || !ui.sortOpen || ui.filterOpen || !press(ui.setSort+ui.leastSP))return 51;
+    if(ui.art.talentOrder.at(ui.previewSkill)!=L"白龙王" || ui.skillIds.size()!=34)return 52;
+    if(!press(ui.sortMenu))return 53;
+    SendMessageW(ui.hwnd,WM_KEYDOWN,VK_DOWN,0);
+    SendMessageW(ui.hwnd,WM_KEYDOWN,VK_RETURN,0);
+    if(ui.sortOpen || ui.skillSort!=ui.leastMP || !press(ui.sortMenu))return 54;
+    SendMessageW(ui.search,WM_KEYDOWN,VK_ESCAPE,0);
+    if(ui.sortOpen || !ui.opened() || !press(ui.sortMenu) || !press(ui.setSort+ui.recommended))return 55;
+    if(!press(ui.filter))return 56;
     SetWindowTextW(ui.search,L"");
     SendMessageW(ui.search,WM_KEYDOWN,VK_ESCAPE,0);
     if(ui.filterOpen || !ui.opened())return 36;
@@ -111,6 +180,55 @@ int controlTest(){
     if(ui.art.hoverStep!=7)return 39;
     SendMessageW(ui.hwnd,WM_MOUSELEAVE,0,0);
     if(ui.art.hoverStep!=-1)return 40;
+    s->inventory[10129]={Record::recruited,1};
+    SetWindowTextW(ui.search,L"我想要全体回血");
+    if(ui.skillIds.size()!=34 || ui.art.talentOrder.at(ui.previewSkill)!=L"全体恢复")return 44;
+    click(96,214);
+    if(!ui.skillLocked || !press(ui.searchSkillOwners) || ui.ids.size()!=4)return 45;
+    if(!press(ui.sortMenu) || !press(ui.setSort+ui.dexRanch) || ui.ids.front()!=10129)return 57;
+    if(!press(ui.sortMenu) || !press(ui.filter) || ui.sortOpen || !ui.filterOpen)return 58;
+    if(!press(ui.clearFilter) || !press(ui.filter) || ui.sortMode!=ui.dexRanch || ui.ids.size()!=4)return 59;
+    wchar_t actual[80]{};
+    GetWindowTextW(ui.search,actual,80);
+    if(std::wstring_view(actual)!=L"全体恢复" || !press(ui.detail))return 46;
+    SendMessageW(ui.hwnd,WM_KEYDOWN,VK_ESCAPE,0);
+    if(ui.tab!=ui.dex || ui.selected || !IsWindowVisible(ui.search))return 47;
+    SendMessageW(ui.search,WM_KEYDOWN,VK_ESCAPE,0);
+    GetWindowTextW(ui.search,actual,80);
+    if(ui.tab!=ui.skills || !ui.skillLocked || ui.skillSort!=ui.recommended || ui.sortMode!=0 ||
+       std::wstring_view(actual)!=L"我想要全体回血")return 48;
+    if(!press(ui.findPlace) || ui.selected!=10129 || ui.infoMode!=ui.habitats)return 49;
+    if(!press(ui.detail) || ui.tab!=ui.skills || !ui.skillLocked || !ui.history.empty())return 50;
+    SetWindowTextW(ui.search,L"");
+    s->inventory.erase(10129);
+    // Exercise keyboard selection and replacement against the same native controls as F10.
+    ui.act(ui.dex);SetWindowTextW(ui.search,L"杀戮机器");
+    SendMessageW(ui.search,WM_KEYDOWN,VK_DOWN,0);
+    SendMessageW(ui.hwnd,WM_KEYDOWN,VK_RETURN,0);
+    if(!ui.locked || ui.previewId!=10029 || !press(ui.detail) || !press(ui.startBindSkill))return 60;
+    SendMessageW(ui.search,WM_KEYDOWN,VK_DOWN,0);
+    SendMessageW(ui.hwnd,WM_KEYDOWN,VK_DOWN,0);
+    SendMessageW(ui.hwnd,WM_KEYDOWN,VK_RETURN,0);
+    moveMouse(70,211);
+    if(!ui.skillLocked || ui.previewSkill!=ui.skillIds.at(1))return 61;
+    for(int i=0;i<3;++i){
+        click(80,210+66*i);
+        if(!press(ui.toggleSkillGoal))return 62;
+    }
+    auto savedBuild=ui.pins.monsterSkills.at(10029);
+    click(80,409);
+    if(!press(ui.toggleSkillGoal) || ui.replacement.empty())return 63;
+    SendMessageW(ui.hwnd,WM_KEYDOWN,VK_ESCAPE,0);
+    if(!ui.replacement.empty() || !ui.opened() || ui.pins.monsterSkills.at(10029)!=savedBuild)return 64;
+    if(!press(ui.toggleSkillGoal))return 65;
+    SendMessageW(ui.hwnd,WM_KEYDOWN,VK_DOWN,0);
+    SendMessageW(ui.hwnd,WM_KEYDOWN,VK_RETURN,0);
+    if(ui.pins.monsterSkills.at(10029)==savedBuild || !press(ui.undoWish) || ui.pins.monsterSkills.at(10029)!=savedBuild)return 66;
+    if(!press(ui.finishBindSkill) || !press(ui.remove) || !press(ui.undoWish) || ui.pins.monsterSkills.at(10029)!=savedBuild)return 67;
+    ui.act(ui.routes);
+    if(!press(ui.prefer) || !ui.preferenceOpen)return 68;
+    SendMessageW(ui.hwnd,WM_KEYDOWN,VK_ESCAPE,0);
+    if(ui.preferenceOpen || !ui.opened() || !press(ui.prefer) || !press(ui.setPreference+2) || ui.book.preference!=2)return 69;
     click(350,106);click(389,203);
     if(ui.tab!=ui.medals || ui.tracked!=1)return 24;
     click(777,32);
@@ -123,6 +241,44 @@ int controlTest(){
     if(!cached || cached->lookup(10029).owned!=3 || cached->lookup(10030).owned)return 27;
     ui.offline=true;ui.tab=ui.nearby;ui.show(GetDesktopWindow(),cached);
     if(ui.ids.size()!=1 || ui.ids.front()!=10029)return 28;
+    // Exercise local profile switching, individual confirmation, and save isolation in native window.
+    if(!press(ui.profileMenu) || !ui.profileOpen || !press(ui.setProfile+1) || ui.book.activeSlot!=1)return 85;
+    if(!press(ui.monsterUnits) || ui.infoMode!=ui.monsterUnits)return 86;
+    if(!press(ui.unitAdd) || ui.book.units.size()!=1)return 87;
+    if(!press(ui.unitReserve) || ui.book.reserve(10029)!=1 || ui.book.usable(10029,*cached)!=2)return 88;
+    if(!press(ui.unitAddInnate) || ui.book.units.front().skills.size()!=1)return 89;
+    if(!press(ui.unitSkillSpMore) || !press(ui.unitSkillSpMore) || ui.book.units.front().skills.front().sp!=10)return 90;
+    if(!press(ui.profileMenu) || !press(ui.setProfile+2) || ui.book.activeSlot!=2 || !ui.book.units.empty() || ui.book.reserve(10029)!=0)return 91;
+    if(!press(ui.profileMenu) || !press(ui.setProfile+0) || ui.book.activeSlot!=0)return 92;
+    for(float scale:{.75f,1.f,1.25f,1.5f}){
+        ui.opts.panelZoom=scale;ui.applyWindowZoom(GetDesktopWindow(),false);
+        ui.openPage(ui.nearby);
+        if(!press(ui.showRanch) || !IsWindowVisible(ui.search))return 80;
+        SetWindowTextW(ui.search,L"不存在的怪物");
+        if(!ui.ids.empty() || !press(ui.clearSearch) || ui.ids.size()!=1)return 81;
+        SetWindowTextW(ui.search,L"#29");
+        if(!press(ui.reserveMore) || ui.book.usable(10029,*cached)!=2)return 82;
+        if(!press(ui.showReserves) || ui.ids.size()!=1 || !press(ui.reserveLess) || !ui.ids.empty())return 83;
+        if(!press(ui.showRanch) || ui.ids.size()!=1 || ui.book.reserve(10029))return 84;
+        SetWindowTextW(ui.search,L"");
+        ui.openPage(ui.skills);SetWindowTextW(ui.search,L"群奶");
+        auto failed=[&](int code){
+            std::wcout<<L"control test "<<code<<L" scale="<<scale<<L" zoom="<<ui.zoom<<L" tab="<<ui.tab
+                <<L" sort="<<ui.sortOpen<<L" hits="<<ui.hits.size()<<L" query="<<ui.skillQuery
+                <<L" results="<<ui.skillIds.size()<<std::endl;
+            return code;
+        };
+        if(ui.skillIds.size()!=34)return failed(70);
+        if(!press(ui.sortMenu) || !ui.sortOpen)return failed(74);
+        if(!press(ui.setSort+ui.leastSP))return failed(75);
+        if(ui.skillSort!=ui.leastSP || ui.sortOpen || ui.skillIds.size()!=34)return failed(76);
+        click(87,211);moveMouse(85,277);
+        if(!ui.skillLocked || ui.previewSkill!=ui.skillIds.front())return failed(71);
+        if(!press(ui.toggleSkillGoal) || ui.pins.skills.size()!=1)return failed(72);
+        if(!press(ui.undoWish) || !ui.pins.skills.empty())return failed(77);
+        SetWindowTextW(ui.search,L"无此技能名称");
+        if(!ui.skillIds.empty() || !press(ui.clearSearch) || !ui.skillQuery.empty() || GetWindowTextLengthW(ui.search))return failed(73);
+    }
     for(int target=ui.nearby;target<=ui.settings;++target){
         SendMessageW(ui.hwnd,ui.openPageMessage,target,0);
         if(ui.tab!=target || !ui.opened() || ui.requestedTab)return 30;
@@ -136,6 +292,10 @@ int controlTest(){
     std::ofstream(root/L"ranch.txt")<<"DQM4-26482399 2026 12 24 1 1 1";
     if(loadStock(root,ui))return 29;
     std::filesystem::remove(root/L"ranch.txt");
+    std::filesystem::remove(root/L"reserves.txt");
+    std::filesystem::remove(root/L"profile.ini");
+    std::filesystem::remove(root/L"profile-1.txt");
+    std::filesystem::remove(root/L"profile-2.txt");
     DestroyWindow(ui.hwnd);
     std::filesystem::remove(root/L"medals.ini");
     std::filesystem::remove(root/L"route.ini");
@@ -157,14 +317,19 @@ HWND foregroundGame(){
 int offlineBook(int page){
     wchar_t exe[2048]{};
     GetModuleFileNameW(nullptr,exe,2048);
+    auto dir=std::filesystem::path(exe).parent_path();
     hud::Controls ui;ui.offline=true;
-    ui.init(std::filesystem::path(exe).parent_path());
+    ui.init(dir);
     if(!ui.hwnd || ui.book.entries.empty()){
         MessageBoxW(nullptr,L"请检查助手目录下的 data 文件夹。",L"DQM4 图鉴",MB_OK|MB_ICONERROR);
         return 2;
     }
+    ui.onProfileChanged=[&](int){
+        ui.frozen=loadStock(dir,ui);
+        ui.book.dirty=true;
+    };
     ui.tab=page;
-    ui.show(GetDesktopWindow(),loadStock(std::filesystem::path(exe).parent_path(),ui));ui.game=nullptr;
+    ui.show(GetDesktopWindow(),loadStock(dir,ui));ui.game=nullptr;
     if(page==ui.dex || page==ui.skills || page==ui.medals)SetFocus(ui.search);
     MSG msg{};
     while(ui.opened() && GetMessageW(&msg,nullptr,0,0)>0){
@@ -186,6 +351,8 @@ int run(bool test,DWORD pid){
     LocalReader feed;
     treasure::Reader objects;
     treasure::Frame containers{};
+    ranch::Reader liveRanch;
+    auto ranchFrame=std::make_unique<ranch::Frame>();
     wire::Handle event(CreateEventW(nullptr,FALSE,FALSE,wire::notification));
     wchar_t exePath[2048]{};
     GetModuleFileNameW(nullptr,exePath,2048);
@@ -232,13 +399,22 @@ int run(bool test,DWORD pid){
         if(ui.updateScan(connected,containers,scan)){
             if(ui.opened() && ui.tab==ui.medals)InvalidateRect(ui.hwnd,nullptr,FALSE);
         }
+        if(!test && active && s->inField && liveRanch.read(*s,*ranchFrame)){
+            if(ui.book.syncLive(dir,*ranchFrame,ui.reserveLoadError) && ui.opened()){
+                ui.populate();InvalidateRect(ui.hwnd,nullptr,FALSE);
+            }
+        }
         HWND h=test?preview:foregroundGame();
         if(!test && active && s->inField && now>=saveAt){
             saveAt=now+5000;
             if(!pending.valid() || pending.wait_for(std::chrono::seconds(0))==std::future_status::ready){
                 try{
                     if(pending.valid() && !pending.get() && log.is_open())log<<"No ranch snapshot saved\n";
-                    pending=std::async(std::launch::async,[dir,&ui,s]{return saveStock(dir,ui.book,*s);});
+                    auto targetPath=ui.book.currentSnapshotPath(dir);
+                    auto syncedCopy=ui.book.liveRanch?ui.book.units:std::vector<hud::Individual>{};
+                    pending=std::async(std::launch::async,[targetPath,&entries=ui.book.entries,s,syncedCopy=std::move(syncedCopy)]{
+                        return saveStock(targetPath,entries,*s,syncedCopy);
+                    });
                 }catch(const std::exception&){if(log.is_open())log<<"Ranch snapshot unavailable\n";}
             }
         }
