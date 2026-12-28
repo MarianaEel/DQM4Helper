@@ -60,6 +60,9 @@ int main(){
             tx->units[0]={3,226,1,1,8,0,8,{6,-1,-1},{10,-1,-1},"sand"};
             tx->units[1]={6,226,3,1,5,0,12,{6,-1,-1},{0,-1,-1},"sand2"};
             assert(rSrc.send(s,*tx) && rReader.read(s,*rx) && rx->count==2 && rx->save.valid==1);
+            s.inField=false;
+            assert(rSrc.send(s,*tx) && rReader.read(s,*rx) && rx->count==2 && rx->save.valid==1);
+            s.inField=true;
             assert(rx->units[0].skillSp[0]==10 && rx->units[1].skillSp[0]==0);
             assert(!ranch::valid(*rx,s,rx->time+5000));
             s.origin=Origin::replay;assert(!rReader.read(s,*rx));s.origin=Origin::steam;

@@ -104,8 +104,8 @@ struct Book : RanchProfile {
         dirty=true;
         return ok;
     }
-    bool loadProfile(const std::filesystem::path& dir){
-        auto sel=loadActiveSelection(dir);
+    bool loadProfile(const std::filesystem::path& dir,const std::filesystem::path& selectionDir={}){
+        auto sel=loadActiveSelection(selectionDir.empty()?dir:selectionDir);
         activeSlot=sel.slot;
         autoSaveHash=sel.autoHash;
         autoLabel=sel.label;
@@ -189,13 +189,14 @@ struct Book : RanchProfile {
         if(!aliases.contains(raw) || aliases.at(raw)!=key){aliases[raw]=key;dirty=true;}
     }
     void update(Reading& read){
-        if(!read.data || !read.data->inField)return;
+        if(!read.data)return;
         auto now=GetTickCount64();
         if(now>=checkAt){
             CatalogNames names;
             if(names.read())for(Species i=1;i<619;++i)if(names.label[i][0])bind(i,names.label[i]);
             checkAt=now+1000;
         }
+        if(!read.data->inField)return;
         for(auto& actor:read.data->visible)bind(actor.species,actor.label);
         auto copy=std::make_shared<Snapshot>(*read.data);
         for(auto& actor:copy->visible)if(aliases.contains(actor.species))actor.species=aliases.at(actor.species);
@@ -222,7 +223,7 @@ struct Book : RanchProfile {
         return L"";
     }
     std::wstring availability(const Recipe& rec,const Snapshot* snap)const{
-        if(!snap)return L"牧场记录不全";
+        if(!snap)return L"未同步库存";
         std::map<Species,int> remaining;
         int missing=0;bool unknown=false;
         for(auto id:rec.parents){
@@ -243,9 +244,9 @@ struct Book : RanchProfile {
             }
             if(!found){unknown|=partial;++missing;}
         }
-        if(unknown)return L"牧场记录不全";
+        if(unknown)return L"未同步库存";
         if(missing)return L"还缺 "+std::to_wstring(missing)+L" 只";
-        return rec.parents.size()==4?L"亲代已齐，请确认血统":L"亲代已齐，请确认等级";
+        return rec.parents.size()==4?L"材料已齐，请确认四祖组合":L"材料已齐，请确认满 Lv.10";
     }
     void solve(Species id,const Snapshot& s,Plan& p,std::set<Species>& path,int depth){
         if(s.lookup(id).owned.value_or(0)>p.used[id]){++p.used[id];return;}
@@ -481,13 +482,13 @@ struct Book : RanchProfile {
                     auto label=name(pick.species);
                     auto destination=pick.goal?L"  ·  给"+name(pick.goal):std::wstring{};
                     if(pick.uid){
-                        auto sp=pick.sp>=0?L"  ·  已投 "+std::to_wstring(pick.sp)+L" SP":L"  ·  SP 待核";
-                        auto prefix=pick.shared?L"共同继承   ":pick.parent?L"亲代传承   ":L"已分配   ";
+                        auto sp=pick.sp>=0?L"  ·  已投 "+std::to_wstring(pick.sp)+L" SP":L"  ·  SP 未确认";
+                        auto prefix=pick.shared?L"共同继承  ":pick.parent?L"亲代继承  ":L"已选个体  ";
                         auto note=(pick.shared?L"与同目标共用个体，保留「":L"保留「")+leaf+L"」"+sp+destination;
                         add(prefix+label+L" #"+std::to_wstring(pick.uid),note,pick.species);
                     }else{
-                        add(L"待核技能   "+label+qty(pick.count),
-                            (pick.parent?L"亲代  ":L"来源怪  ")+leaf+qty(copies)+(pick.goal?destination:L"  ·  请核对个体"),pick.species);
+                        add(L"未确认  "+label+qty(pick.count),
+                            (pick.parent?L"亲代  ":L"来源怪  ")+leaf+qty(copies)+(pick.goal?destination:L"  ·  请在牧场确认技能"),pick.species);
                     }
                 }
                 if(!row.missing)continue;
@@ -502,7 +503,7 @@ struct Book : RanchProfile {
                 if(best && entries.contains(best)){
                     const auto& e=entries.at(best);
                     auto loc=e.locations.empty()?e.notice:e.locations.front();
-                    auto prefix=chance?L"可能持有   ":s.lookup(best).owned.value_or(0)>0?L"另找亲代   ":L"推荐亲代   ";
+                    auto prefix=chance?L"可能持有  ":s.lookup(best).owned.value_or(0)>0?L"另找来源怪  ":L"去抓来源怪  ";
                     add(prefix+name(best),(chance?L"随机  ":L"固有  ")+leaf+qty(copies)+L"  ·  还缺 "+std::to_wstring(row.missing)
                         +(loc.empty()?L"":L"  ·  "+loc),best);
                 }else add(node.sourceLabel()+L" · "+leaf+qty(row.missing),
@@ -546,12 +547,12 @@ struct Book : RanchProfile {
             if(missing){
                 if(random)result+=L"  ·  含随机技能";
                 else if(reward)result+=L"  ·  含奖励技能";
-                else if(!materials)result+=L"  ·  亲代已齐";
+                else if(!materials)result+=L"  ·  材料已齐";
                 else if(noField==missing)result+=L"  ·  暂无原野地点";
                 else result+=L"  ·  原野线索 "+std::to_wstring(missing-noField)+L" 份";
             }
             if(breed)result+=L"  ·  来源配种 "+std::to_wstring(breed)+L" 步";
-            if(pending)result+=L"  ·  待核技能 "+std::to_wstring(pending)+L" 份";
+            if(pending)result+=L"  ·  未确认技能 "+std::to_wstring(pending)+L" 份";
             if(steps)result+=L"  ·  技能合成 "+std::to_wstring(steps)+L" 步";
             return result;
         }
@@ -856,12 +857,14 @@ struct Book : RanchProfile {
                 continue;
             }
             if(entries.contains(id))links[lines.size()]=id;
-            std::wstring goalLine=(id==priority?L"优先   ":L"目标   ")+label+L" × "+std::to_wstring(count)+(s.lookup(id).owned?L"":L"   牧场记录不全");
+            std::wstring goalLine=(id==priority?L"优先  ":L"目标  ")+label+L" × "+std::to_wstring(count);
+            std::wstring btip;
             if(auto bit=pins.monsterSkills.find(id);bit!=pins.monsterSkills.end() && !bit->second.empty()){
-                std::wstring btip=L"配招：";
+                btip=L"配招：";
                 for(size_t k=0;k<bit->second.size();++k)btip+=(k?L" / ":L"")+bit->second[k];
-                tips[lines.size()]=btip;
             }
+            if(!s.lookup(id).owned)btip=btip.empty()?L"未同步库存，按缺料估算":btip+L"  ·  未同步库存";
+            if(!btip.empty())tips[lines.size()]=std::move(btip);
             pushLine(goalLine,mgroup);
             auto first=plan.steps.size();
             auto old=plan.missing;
@@ -914,10 +917,10 @@ struct Book : RanchProfile {
             std::wstring candidate;
             for(size_t i=first;i<plan.steps.size();++i){
                 auto a=plan.actions[i];
-                if(a.stocked && candidate.empty())candidate=L"亲代已齐 · "+name(a.result);
+                if(a.stocked && candidate.empty())candidate=L"可直接配种 · "+name(a.result);
                 if(synergyNotes.contains(a.result))
                     tips[lines.size()]=L"固有技能  "+synergyNotes.at(a.result);
-                pushLine((a.stocked?L"亲代已齐  ":L"配种  ")+std::to_wstring(i-first+1)+L".  "+plan.steps[i],mgroup);
+                pushLine((a.stocked?L"可直接配种  ":L"配种  ")+std::to_wstring(i-first+1)+L".  "+plan.steps[i],mgroup);
             }
             if(lines.size()>start){
                 const auto& next=candidate.empty()?lines[start]:candidate;

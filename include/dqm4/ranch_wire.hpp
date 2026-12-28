@@ -69,7 +69,7 @@ inline bool identified(const SaveIdentity& save) {
 }
 
 inline bool valid(const Frame& f, const Snapshot& s, uint64_t now) {
-    if(!s.inField || !s.session || !s.sequence || f.tag != magic || f.bytes != sizeof(Frame)
+    if(!s.session || !s.sequence || f.tag != magic || f.bytes != sizeof(Frame)
        || f.count > maxUnits || f.skillCount > maxSkills || f.origin != uint32_t(s.origin)
        || f.session != s.session || now < f.time || now - f.time >= 5000) return false;
     if(!identified(f.save)) return false;
@@ -132,7 +132,7 @@ class Reader {
     uint64_t retry = 0;
 public:
     bool read(const Snapshot& s, Frame& f) {
-        if(!s.inField || GetTickCount64() < retry) return false;
+        if(GetTickCount64() < retry) return false;
         wire::Handle lock(OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, gate));
         if(!lock.h) { retry = GetTickCount64() + 1000; return false; }
         wire::Guard hold(lock.h, 0);

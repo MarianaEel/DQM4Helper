@@ -1,4 +1,5 @@
 #include "sprites.hpp"
+#include "shared_ranch.hpp"
 #include "pins.hpp"
 #include "../include/dqm4/local.hpp"
 #include "../include/dqm4/ranch_wire.hpp"
@@ -56,8 +57,8 @@ std::shared_ptr<Snapshot> loadStock(const std::filesystem::path& dir,hud::Contro
         auto& row=s->inventory[id];row.record=Record(record);if(value>=0)row.owned=value;
     }
     std::string extraTag;int unitCount=0;
-    if(ui.book.hasProfile() && !ui.book.liveRanch && (in>>extraTag>>unitCount) && extraTag=="UNITS" &&
-       unitCount>0 && unitCount<=int(ranch::maxUnits)){
+    if(ui.book.hasProfile() && !ui.book.liveRanch && (in>>extraTag)){
+        if(extraTag!="UNITS" || !(in>>unitCount) || unitCount<1 || unitCount>int(ranch::maxUnits))return {};
         std::vector<hud::Individual> cachedUnits;
         std::set<uint32_t> seen;
         bool ok=true;
@@ -79,7 +80,8 @@ std::shared_ptr<Snapshot> loadStock(const std::filesystem::path& dir,hud::Contro
             if(!ok)break;
             cachedUnits.push_back(std::move(u));
         }
-        if(ok){
+        if(!ok || (in>>extraTag))return {};
+        {
             ui.book.units=std::move(cachedUnits);
             ui.book.applyReservedUnitKeys();
             ui.book.dirty=true;
@@ -152,7 +154,7 @@ int controlTest(){
     if(ui.selected!=10029)return 22;
     if(!press(ui.chooseRecipe))return 23;
     if(!ui.book.chosen.contains(10029))return 23;
-    click(398,105);click(380,155);
+    click(398,105);if(!press(ui.routes))return 21;
     if(ui.tab!=ui.routes || ui.book.lines.empty())return 21;
     click(315,105);
     SendMessageW(ui.hwnd,WM_KEYDOWN,VK_TAB,0);
@@ -263,7 +265,7 @@ int controlTest(){
         ui.book.units.push_back(sampleUnit);
         if(!press(ui.showAdvisor) || !ui.inAdvisor() || !ui.partyView)return 101;
         if(!press(ui.advisorSingle) || !ui.advisor.current() || !press(ui.buildLock) || !ui.advisor.locked)return 101;
-        if(!press(ui.buildLock) || !press(ui.buildRoles) || !ui.roleView)return 102;
+        if(!press(ui.buildLock) || !press(ui.partyToggle) || !press(ui.buildRoles) || !ui.roleView)return 102;
         if(!press(ui.huntSetup) || !press(ui.huntRegion) || !ui.exploration.regionSelected(0) ||
            !press(ui.huntRegion) || ui.exploration.regionSelected(0) || !press(ui.huntArea) || !press(ui.huntTime) ||
            !press(ui.huntLimit) || !press(ui.huntLimit) || !press(ui.huntPreview) || !ui.previewG ||
@@ -276,12 +278,12 @@ int controlTest(){
         for(uint32_t n=1;n<8;++n){
             sampleUnit.uid=99+n;ui.book.units.push_back(sampleUnit);
         }
-        if(!press(ui.partyToggle) || !ui.partyView || !press(ui.partyCost) || !press(ui.partyScene) ||
+        if(!press(ui.huntBreed) || !press(ui.partyToggle) || !ui.partyView || !press(ui.partyCost) || ui.squad.budget!=1 || !press(ui.partyScene) ||
            !press(ui.partyRow) || ui.squad.row<0)return 104;
         // Wheel scroll in Party roster must stay in Party advisor and advance selection.
         ui.act(ui.next);
         if(!ui.inAdvisor() || !ui.partyView || ui.squad.row!=1)return 111;
-        if(!press(ui.huntParty) || !press(ui.huntList) || !ui.showHunt || !press(ui.huntList) || !press(ui.huntParty))return 107;
+        if(!press(ui.huntParty) || !ui.squad.withCatch || !press(ui.huntList) || !ui.showHunt || !press(ui.huntList) || !press(ui.huntParty))return 107;
         if(!press(ui.partyAdopt) || !ui.squad.adopted || !ui.squad.checklist || !press(ui.partySteps) || ui.squad.checklist ||
            !press(ui.partyUndo) || ui.squad.adopted || !press(ui.advisorSingle) || ui.partyView)return 105;
         if(!press(ui.buildFilter) || !press(ui.buildSelect) || !press(ui.advisorWish) ||
@@ -343,6 +345,35 @@ int controlTest(){
     ui.dismiss(false);
     std::ofstream(root/L"ranch.txt")<<"DQM4-26482399 2026 12 24 1 1 1";
     if(loadStock(root,ui))return 29;
+    {
+        namespace sr=hud::shared_ranch;
+        auto hub=root/L"hub",a=root/L"old",b=root/L"new";
+        if(!sr::prepare(a) || !sr::prepare(b) || !ui.book.saveActiveAuto(a,11,L"A"))return 141;
+        auto file=ui.book.snapshotPath(a,0,11);
+        hud::Individual u{};u.synced=true;u.uid=23;u.species=10029;u.level=9;u.party=3;u.size=1;
+        auto open=[&](const auto& dir){
+            ui.book.loadProfile(dir);
+            return sr::offline(dir,hub,ui,loadStock);
+        };
+        if(!saveStock(file,ui.book.entries,sample,{u}) || !open(a) || !open(b) ||
+           ui.book.autoSaveHash!=11 || ui.book.units.size()!=1 || ui.book.units.front().uid!=23)return 142;
+        std::ofstream(file)<<"DQM4-26482399 2020 1 1 0 0 1\n10029 3 1\n";
+        auto latest=open(a);
+        if(!latest || latest->lookup(10029).owned!=3 || ui.book.units.size()!=1)return 143;
+        sr::Session session{hub};
+        session.observe(22,L"B",1);
+        if(open(a) || ui.book.autoSaveHash!=22 || !ui.book.units.empty())return 144;
+        auto second=ui.book.snapshotPath(b,0,22);
+        u.uid=24;
+        if(!saveStock(second,ui.book.entries,sample,{u}) || !sr::publish(hub,second) ||
+           !open(a) || ui.book.units.size()!=1 || ui.book.units.front().uid!=24)return 145;
+        std::ofstream(hub/second.filename())<<"DQM4-26482399 2099 1 1 0 0 1\n10029 3 5\nUNITS 1\n";
+        if(!open(b) || ui.book.units.size()!=1 || ui.book.units.front().uid!=24)return 146;
+        if(!ui.book.saveActiveSlot(a,1))return 147;
+        std::filesystem::last_write_time(a/L"profile.ini",sr::stamp(hub/L"profile.ini")+std::chrono::seconds(1));
+        if(open(a) || ui.book.activeSlot!=1 || ui.book.autoSaveHash)return 148;
+        for(auto& path:{hub,a,b})std::filesystem::remove_all(path);
+    }
     std::filesystem::remove(root/L"ranch.txt");
     std::filesystem::remove(root/L"reserves.txt");
     std::filesystem::remove(root/L"profile.ini");
@@ -382,7 +413,7 @@ int offlineBook(int page,bool party){
         ui.book.dirty=true;
     };
     ui.tab=(page==ui.openRanchPage || page==ui.openPartyPage)?ui.nearby:page;
-    ui.show(GetDesktopWindow(),loadStock(dir,ui));ui.game=nullptr;
+    ui.show(GetDesktopWindow(),hud::shared_ranch::offline(dir,hud::shared_ranch::root(),ui,loadStock));ui.game=nullptr;
     if(party || page==ui.openPartyPage)ui.openPage(ui.openPartyPage);
     else if(page==ui.openRanchPage)ui.openPage(ui.openRanchPage);
     if(ui.searchable())SetFocus(ui.search);
@@ -407,6 +438,7 @@ int run(bool test,DWORD pid){
     treasure::Reader objects;
     treasure::Frame containers{};
     ranch::Reader liveRanch;
+    hud::shared_ranch::Session shared;
     auto ranchFrame=std::make_unique<ranch::Frame>();
     wire::Handle event(CreateEventW(nullptr,FALSE,FALSE,wire::notification));
     wchar_t exePath[2048]{};
@@ -433,7 +465,8 @@ int run(bool test,DWORD pid){
     uint64_t totalFrames=0;
     double totalCost=0;
     int result=0;
-    uint64_t saveAt=0;
+    uint64_t saveAt=0,waitingSince=0,lastFieldSave=0;
+    std::shared_ptr<const Snapshot> lastFieldSnap;
     hud::Completion completion;
     hud::TagStability stability;
     std::future<bool> pending;
@@ -456,34 +489,66 @@ int run(bool test,DWORD pid){
         if(ui.updateScan(connected,containers,scan)){
             if(ui.opened() && ui.tab==ui.medals)InvalidateRect(ui.hwnd,nullptr,FALSE);
         }
-        const bool ranchReady=!test && active && s->inField && liveRanch.read(*s,*ranchFrame);
+        const bool ranchReady=!test && active && liveRanch.read(*s,*ranchFrame);
+        auto panelSnapshot=[&]()->std::shared_ptr<const Snapshot>{
+            if(!active || !s)return {};
+            if(s->inField || !ranchReady)return s;
+            auto merged=std::make_shared<Snapshot>(*s);
+            if(lastFieldSnap && lastFieldSave==ui.book.autoSaveHash){
+                merged->inventory=lastFieldSnap->inventory;
+                for(auto& [id,row]:merged->inventory)if(row.owned)row.owned=0;
+            }
+            for(const auto& u:ui.book.units){
+                auto& row=merged->inventory[u.species];
+                row.record=Record::recruited;
+                row.owned=row.owned.value_or(0)+1;
+            }
+            return merged;
+        };
         if(!test){
             auto priorSave=ui.book.autoSaveHash;
-            bool changed=ranchReady?ui.book.syncLive(dir,*ranchFrame,ui.reserveLoadError):ui.book.pauseLive();
+            bool changed=false;
+            if(ranchReady){
+                waitingSince=0;
+                changed=ui.book.syncLive(dir,*ranchFrame,ui.reserveLoadError);
+            }else if(r.status==Status::waiting && ui.book.autoSaveHash){
+                if(!waitingSince)waitingSince=now;
+                if(now-waitingSince>=1500)changed=ui.book.pauseLive();
+            }else{
+                waitingSince=0;
+                changed=ui.book.pauseLive();
+            }
             if(priorSave!=ui.book.autoSaveHash){
                 ui.advisor={};ui.squad.generation=0;
                 saveAt=0;
+                lastFieldSnap.reset();lastFieldSave=0;
                 ui.book.dirty=true;
                 ui.bindUnit=ui.selectedUnit=0;
                 ui.history.clear();
                 ui.reserveSaveError=false;
                 if(ui.book.waitingForSave)ui.reserveLoadError=false;
             }
+            if(ranchReady && s->inField && ui.book.autoSaveHash){
+                lastFieldSnap=s;lastFieldSave=ui.book.autoSaveHash;
+            }
             if(changed && ui.opened()){
-                ui.frozen=ranchReady?s:nullptr;
+                ui.frozen=ranchReady?panelSnapshot():nullptr;
                 ui.populate();InvalidateRect(ui.hwnd,nullptr,FALSE);
             }
         }
         HWND h=test?preview:foregroundGame();
-        if(ranchReady && now>=saveAt && ui.book.canSaveLive(*ranchFrame)){
+        if(ranchReady && ui.book.canSaveLive(*ranchFrame))
+            shared.observe(ui.book.autoSaveHash,ui.book.autoLabel,now);
+        if(ranchReady && s->inField && now>=saveAt && ui.book.canSaveLive(*ranchFrame)){
             saveAt=now+5000;
             if(!pending.valid() || pending.wait_for(std::chrono::seconds(0))==std::future_status::ready){
                 try{
                     if(pending.valid() && !pending.get() && log.is_open())log<<"No ranch snapshot saved\n";
                     auto targetPath=ui.book.currentSnapshotPath(dir);
                     auto syncedCopy=ui.book.units;
-                    pending=std::async(std::launch::async,[targetPath,&entries=ui.book.entries,s,syncedCopy=std::move(syncedCopy)]{
-                        return saveStock(targetPath,entries,*s,syncedCopy);
+                    pending=std::async(std::launch::async,[targetPath,sharedDir=shared.dir,&entries=ui.book.entries,s,syncedCopy=std::move(syncedCopy)]{
+                        if(!saveStock(targetPath,entries,*s,syncedCopy))return false;
+                        return hud::shared_ranch::publish(sharedDir,targetPath);
                     });
                 }catch(const std::exception&){if(log.is_open())log<<"Ranch snapshot unavailable\n";}
             }
@@ -492,7 +557,7 @@ int run(bool test,DWORD pid){
             int target=ui.requestedTab;ui.requestedTab=0;
             layer.clear();
             ui.tab=(target==ui.openRanchPage || target==ui.openPartyPage)?ui.nearby:target;
-            ui.show(h?h:GetDesktopWindow(),active?s:nullptr);ui.game=h;
+            ui.show(h?h:GetDesktopWindow(),panelSnapshot());ui.game=h;
             ui.openPage(target);
         }
         if(!test){
@@ -508,7 +573,7 @@ int run(bool test,DWORD pid){
                 if(ui.opened())ui.dismiss();
                 else if(h){
                     layer.clear();
-                    ui.show(h,active?s:nullptr);
+                    ui.show(h,panelSnapshot());
                 }
             }
             held=down;
@@ -564,8 +629,13 @@ int run(bool test,DWORD pid){
             if(ui.medalFocus && opt.mode!=hud::Options::quiet && opt.list)panelStyle.format=2;
             panel.zoom=panelStyle.scale();panel.alpha=panelStyle.alpha();
             if(ranchReady)completion.update(ui.book.autoSaveHash,now,*s,ui.pins.counts,ui.pins.labels);
+            if(ranchReady && ui.trainer.monitoring && !ui.trainer.alertDismissed && !ui.book.waitingForSave)
+                ui.trainer.sync(ui.advisor,ui.book,ui.art,ui.pins,ui.directory);
             if(panelStyle.format && w>=int(310*panel.zoom) && height>220){
                 const int limit=std::clamp((int((height-42)/panel.zoom)-82)/29,1,6);
+                if(ranchReady && ui.trainer.monitoring && !ui.trainer.alertDismissed && ui.trainer.totalReady()>0){
+                    panel.rows.push_back({L"✓ 培养达标",std::to_wstring(ui.trainer.totalReady())+L" 只可换下",true});
+                }
                 for(auto& [id,n]:ui.pins.counts){
                     auto stock=s->lookup(id);
                     auto name=ui.pins.labels.contains(id)?hud::wide(ui.pins.labels.at(id)):L"#"+std::to_wstring(id);

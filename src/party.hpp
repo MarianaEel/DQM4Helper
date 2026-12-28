@@ -24,15 +24,16 @@ struct PartyPlan {
 };
 
 struct PartyPlanner {
-    static constexpr const wchar_t* scenes[]={L"推图",L"首领",L"练级"};
-    static constexpr const wchar_t* labels[]={L"治疗",L"群攻",L"单攻",L"复活",L"辅助",L"金属斩"};
-    static constexpr int weights[3][6]={{55,52,32,21,13,3},{62,10,59,35,43,0},{22,64,14,6,5,61}};
-    int scene=0,budget=2,row=-1;
+    static constexpr const wchar_t* scenes[]={L"推图",L"首领",L"抓怪"};
+    static constexpr const wchar_t* labels[]={L"治疗",L"群攻",L"单攻",L"复活",L"辅助",L"抓怪增幅"};
+    static constexpr int weights[3][6]={{55,52,32,21,13,3},{62,10,59,35,43,0},{28,12,48,10,36,64}};
+    int scene=0,budget=0,row=-1;
     bool viewing=false,changed=false,checklist=false,withCatch=false;
     PartyPlan preview;
     std::optional<PartyPlan> adopted,previous;
     uint64_t save=0,generation=0;
     int slot=0,lastScene=-1,lastBudget=-1;
+    bool lastWithCatch=false;
     const PartyPlan& plan()const{return viewing && adopted?*adopted:preview;}
     static std::wstring names(int mask){
         std::wstring s;
@@ -57,7 +58,8 @@ struct PartyPlanner {
             if(a.tags.contains(L"攻击") && a.target==L"敌方单体")mask|=4;
             if(a.tags.contains(L"复活"))mask|=8;
             if(a.tags.contains(L"强化") || a.tags.contains(L"弱化") || a.tags.contains(L"控制") || a.tags.contains(L"降防"))mask|=16;
-            if(step.effect==L"金属斩")mask|=32;
+            if(step.effect==L"巴依奇尔托" || step.effect==L"巴依希奥恩" || step.effect==L"因忒" ||
+               step.effect==L"鲁卡南" || step.effect==L"鲁卡尼" || step.effect==L"热血沸腾")mask|=32;
         }
         return mask;
     }
@@ -126,8 +128,8 @@ struct PartyPlanner {
         if(save!=source.save || slot!=source.slot){
             *this={};save=source.save;slot=source.slot;
         }
-        if(generation==source.generation && lastScene==scene && lastBudget==budget)return;
-        generation=source.generation;lastScene=scene;lastBudget=budget;
+        if(generation==source.generation && lastScene==scene && lastBudget==budget && lastWithCatch==withCatch)return;
+        generation=source.generation;lastScene=scene;lastBudget=budget;lastWithCatch=withCatch;
         if(!viewing)row=-1;
         changed=false;
         if(adopted)for(auto& b:adopted->members)for(auto& u:b.stock){
@@ -157,14 +159,21 @@ private:
         for(auto& u:source.snapshot)if(u.synced && u.party==1)result.before|=known(art,u);
         std::vector<Choice> options;
         for(const auto& b:source.partyPool){
-            if(b.depth()>budget || (!b.catches() && b.gap()) || (size(b)!=1 && size(b)!=2))continue;
+            if((!withCatch && b.catches()) || b.depth()>budget || (!b.catches() && b.gap()) || (size(b)!=1 && size(b)!=2))continue;
             int mask=b.depth()?0:known(art,b.stock.front());
             for(auto& m:b.moves)mask|=treeMask(art,m.tree,m.goal);
             if(!mask)continue;
             int power=b.strength+weights[scene][b.role()]/3-5*b.catches();
             if(b.depth())power-=6*b.depth()+b.levels;
             else power+=std::min(10,std::max(0,b.stock.front().level))/2+(b.sp?0:4);
-            if(scene==2 && (mask&32))power+=15;
+            if(scene==2){
+                if(mask&32)power+=16;
+                if(auto it=art.profiles.find(b.target);it!=art.profiles.end()){
+                    const auto& st=it->second;
+                    power+=std::max(st.cap[2],st.cap[5])/45;
+                    for(int j=0;j<(size(b)==2?6:3);++j)if(st.traits[j]==L"全力冲刺" || st.traits[j]==L"突发巴依奇尔托" || st.traits[j]==L"突发因忒" || st.traits[j]==L"蓄力"){power+=12;break;}
+                }
+            }
             options.push_back({&b,mask,power});
         }
         std::stable_sort(options.begin(),options.end(),[](const Choice& x,const Choice& y){return x.power>y.power;});

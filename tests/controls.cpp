@@ -383,7 +383,11 @@ static void testHunting(){
     e.time=1;
     builds.update(book,art,true,e.access());
     assert(!builds.lists[4].empty() && builds.lists[2].empty() && builds.lists[3].empty());
-    party.sync(builds,book,art);party.withCatch=true;party.generation=0;party.sync(builds,book,art);
+    party.sync(builds,book,art);assert(party.plan().catches.empty());
+    party.withCatch=true;party.sync(builds,book,art);
+    assert(!party.plan().catches.empty());
+    party.withCatch=false;party.sync(builds,book,art);assert(party.plan().catches.empty());
+    party.withCatch=true;party.sync(builds,book,art);
     assert(party.plan().full() && !party.plan().steps && party.plan().catches.size()==1);
     party.adopt();auto needed=party.plan().missing(book);
     assert(needed.size()==1 && needed.begin()->second==1);
@@ -1017,7 +1021,17 @@ int main(){
         c.act(Controls::routes);
         assert(c.book.plan.steps.size()==1 && c.book.plan.used[10271]==2 && c.book.plan.missing.empty());
         render(L"build/routes.png");
-        assert(c.book.nextAction.starts_with(L"亲代已齐"));
+        assert(c.book.nextAction.starts_with(L"可直接配种"));
+        // Verify inline recipe switching on the Planning/Routes workbench.
+        c.act(Controls::routeTabRecipe,10029);
+        assert(c.routeRecipeOpen && !c.preferenceOpen && !c.trainingOpen);
+        render(L"build/route-recipes-inline.png");
+        c.act(Controls::chooseRouteRecipe,0);
+        assert(c.book.chosen.at(10029)==0);
+        c.act(Controls::chooseRouteRecipe,0);
+        assert(c.book.chosen.empty());
+        c.act(Controls::routeTabTree);
+        assert(!c.routeRecipeOpen && c.treeView);
         {
             c.act(Controls::nearby);press(140,105);
             assert(c.inRanch());
@@ -1025,7 +1039,7 @@ int main(){
             assert(c.ids==std::vector<Species>{10271});
             press(330,217);
             assert(c.book.reserve(10271)==1 && c.book.usable(10271,*s)==1 && s->lookup(10271).owned==2);
-            assert(!c.book.plan.missing.empty() && !c.book.nextAction.starts_with(L"亲代已齐"));
+            assert(!c.book.plan.missing.empty() && !c.book.nextAction.starts_with(L"可直接配种"));
             auto& pair=c.book.entries.at(10029).recipes[1];
             assert(c.book.availability(pair,s.get())==L"还缺 1 只");
             c.act(Controls::routes);c.act(Controls::selectRouteTarget,10029);
@@ -1048,7 +1062,7 @@ int main(){
             s->inventory[10271].owned=1;c.populate();
             assert(c.book.usable(10271,*s)==0 && c.book.reserve(10271)==2);
             s->inventory[10271].owned.reset();c.populate();
-            assert(c.ids.size()==1 && c.book.availability(pair,s.get())==L"牧场记录不全");
+            assert(c.ids.size()==1 && c.book.availability(pair,s.get())==L"未同步库存");
             c.offline=true;render(L"build/ranch-reserved.png");
             press(233,217);press(233,217);assert(c.ids.empty() && c.book.reserves.empty());
             assert(restored.loadReserves(root) && restored.reserves.empty());
@@ -1059,7 +1073,7 @@ int main(){
             }
             std::filesystem::remove(root/L"reserves.txt");
             s->inventory[10271].owned=2;c.offline=false;c.act(Controls::showField);c.act(Controls::routes);
-            assert(c.book.plan.missing.empty() && c.book.nextAction.starts_with(L"亲代已齐"));
+            assert(c.book.plan.missing.empty() && c.book.nextAction.starts_with(L"可直接配种"));
             std::cout<<"Ranch search, reserve changes, repeated parents, unknown stock and persistence OK\n";
         }
         {
@@ -1246,13 +1260,13 @@ int main(){
         }
         c.act(Controls::inspectRecipe,10029);c.act(Controls::chooseRecipe,0);
         assert(c.book.chosen.at(10029)==0 && !c.book.plan.missing.empty());
-        assert(c.book.availability(c.book.entries.at(10029).recipes[1],s.get()).starts_with(L"亲代已齐"));
+        assert(c.book.availability(c.book.entries.at(10029).recipes[1],s.get()).starts_with(L"材料已齐"));
         render(L"build/recipes.png");
         c.act(Controls::chooseRecipe,0);c.act(Controls::detail);
         assert(c.tab==Controls::routes && c.book.chosen.empty());
         s->inventory[10271].owned=1;c.populate();assert(!c.book.plan.missing.empty());
         assert(c.book.availability(c.book.entries.at(10029).recipes[1],s.get())==L"还缺 1 只");
-        assert(!c.book.nextAction.starts_with(L"亲代已齐"));
+        assert(!c.book.nextAction.starts_with(L"可直接配种"));
         s->inventory[10029]={Record::recruited,1};c.populate();assert(c.book.plan.steps.empty());
         c.act(Controls::remove,10029);
         for(Species id:{10053u,10088u,10333u,10331u})s->inventory[id]={Record::recruited,1};
@@ -1451,6 +1465,145 @@ int main(){
         }
         std::filesystem::remove(root/L"route.ini");
         std::cout<<"Chinese catalog, recipes, four ancestors, duplicate parents, allocation and replan OK\n";
+        {
+            // Training planner (metal carry, lock, 3-tier EXP queue, graduation, SP evolution, persistence & UI)
+            auto trainDir=std::filesystem::temp_directory_path()/L"dqm4-training-test";
+            std::filesystem::remove_all(trainDir);
+            std::filesystem::create_directories(trainDir);
+            Controls tc;tc.offline=true;tc.directory=trainDir;
+            tc.book.load(L"data");tc.art.load(L"data");
+            tc.book.autoSaveHash=0x1122334455667788ULL;tc.book.activeSlot=1;tc.book.waitingForSave=false;
+            // Species 10132 = 金属猎人 (has 金属猎人 + 1~2次行动), 10001 = 史莱姆
+            auto makeUnit=[](uint32_t uid,Species sp,int lv,int party,int sz=1,std::wstring sk=L"",int skSp=0,int unspent=0){
+                Individual u;u.uid=uid;u.species=sp;u.level=lv;u.party=party;u.size=sz;u.plus=0;u.unspentSp=unspent;u.synced=true;
+                if(!sk.empty())u.skills.push_back({sk,skSp});
+                return u;
+            };
+            tc.book.units={
+                makeUnit(1,10001,15,1,1,L"史莱姆源力",10,0),
+                makeUnit(2,10132,12,2,1,L"大力士",50,0), // 金属猎人 + 魔神斩
+                makeUnit(3,10001,12,3,1,L"火之心",60,40), // Lv.12 + 60+40=100 SP -> auto-detects 火之精髓 ready!
+                makeUnit(4,10001,10,3,1), // Lv.10 ready!
+                makeUnit(5,10001,4,3,1),
+                makeUnit(6,10001,5,3,1),
+                makeUnit(7,10001,6,3,1),
+                makeUnit(8,10001,7,3,1),
+                makeUnit(9,10001,3,3,1),
+                makeUnit(10,10001,2,3,1)
+            };
+            Snapshot snap{};snap.inField=true;
+            snap.inventory[10001]={Record::recruited,9};
+            snap.inventory[10132]={Record::recruited,1};
+            tc.book.refresh(snap,tc.pins,&tc.art.skillCtx);
+            tc.advisor.update(tc.book,tc.art,true,{});
+            tc.trainer.sync(tc.advisor,tc.book,tc.art,tc.pins,trainDir);
+            assert(tc.trainer.initialized && !tc.trainer.carryPool.empty());
+            assert(tc.trainer.carryPool.front().uid==2); // 金属猎人 beats plain 史莱姆
+            // Lock carry #2 and add 8 manual trainees -> 3 front(100%), 4 bench(50%), 1 paddock(25%)
+            tc.trainer.toggleLockCarry(2);
+            for(size_t i=2;i<tc.book.units.size();++i)tc.trainer.addOrUpdateTrainee(tc.book.units[i],tc.art);
+            // Set unit #4 explicitly to Lv.10 goal so it is graduated
+            for(auto& g:tc.trainer.manualTrainees)if(g.uid==4){g.kind=TraineeGoal::goalLevel;g.targetValue=10;}
+            tc.trainer.persist();
+            tc.trainer.sync(tc.advisor,tc.book,tc.art,tc.pins,trainDir);
+            assert(tc.trainer.slotsUsed[0]==4 && tc.trainer.slotsUsed[1]==4);
+            assert(tc.trainer.paddockSlots.size()==1);
+            assert(tc.trainer.totalReady()>=2); // unit #3 (SP 60+40>=100) and unit #4 (Lv.10>=10)
+            // Rotate graduated out -> paddock trainee promotes into active slots
+            int rotated=tc.trainer.rotateGraduated();
+            assert(rotated>=1);
+            tc.trainer.sync(tc.advisor,tc.book,tc.art,tc.pins,trainDir);
+            assert(tc.trainer.paddockSlots.empty());
+            // Persistence reload check + save isolation check
+            TrainingPlanner reloaded;
+            reloaded.sync(tc.advisor,tc.book,tc.art,tc.pins,trainDir);
+            assert(reloaded.lockedCarries.size()==1 && reloaded.lockedCarries.front()==2);
+            tc.book.autoSaveHash=0x9988776655443322ULL;
+            reloaded.sync(tc.advisor,tc.book,tc.art,tc.pins,trainDir);
+            assert(reloaded.lockedCarries.empty() && reloaded.manualTrainees.empty());
+            // UI render test for 代练养成 + picker + paddock + 抓怪 scene
+            tc.book.autoSaveHash=0x1122334455667788ULL;
+            tc.tab=Controls::nearby;tc.advisorOpen=true;tc.trainingView=true;tc.partyView=false;
+            tc.trainer.sync(tc.advisor,tc.book,tc.art,tc.pins,trainDir);
+            Bitmap tbmp(Controls::width,Controls::height,PixelFormat32bppARGB);
+            Graphics tg(&tbmp);
+            tc.paint(tg);
+            tc.act(Controls::trainOpenPicker);tc.paint(tg);
+            tc.act(Controls::trainOpenPaddock);tc.paint(tg);
+            tc.act(Controls::partyToggle);tc.act(Controls::partyScene,2);tc.paint(tg);
+            assert(std::wstring(PartyPlanner::scenes[2])==L"抓怪");
+            // Dual-track stage blueprint + SP precursor tracker + metal carry tests
+            {
+                const auto& archs=StageGuide::archetypes();
+                assert(archs.size()==4);
+                for(const auto& arch:archs){
+                    for(int stIdx=0;stIdx<4;++stIdx){
+                        for(const auto& sc:arch.slots){
+                            assert(tc.book.entries.contains(sc.speciesAt(stIdx)));
+                            for(const wchar_t* sk:sc.skillsAt(stIdx))if(sk && *sk)assert(tc.art.talentInfo.contains(sk));
+                        }
+                    }
+                }
+                // Check SP precursor tracking: unit with 攻击力提升１ (20 SP + 10 unspent) -> missing 55 SP for 攻击力提升２
+                Individual preU;
+                preU.uid=99;preU.species=6+Book::offset;preU.party=2;preU.size=1;preU.level=12;
+                preU.unspentSp=10;preU.skills={{L"攻击力提升１",20}};preU.synced=true;
+                tc.book.units.push_back(preU);
+                auto skAsset=StageGuide::trackSkillAsset(L"攻击力提升３",L"属性凹点",tc.book,tc.art);
+                assert(skAsset.state==1 && skAsset.carrierUid==99 && skAsset.precursorTree==L"攻击力提升１");
+                assert(skAsset.requiredSp==85 && skAsset.missingSp==55);
+                // Stage detection across 4 stages
+                Exploration ex;ex.catalog(tc.book);ex.manual=true;
+                assert(StageGuide::detectStage(ex)==0);
+                ex.toggleRegion(2); // 树冰地区 -> S2
+                assert(StageGuide::detectStage(ex)==1);
+                ex.toggleRegion(4); // 大木地区 -> S3
+                assert(StageGuide::detectStage(ex)==2);
+                ex.toggleRegion(5); // 魔界 -> S4
+                assert(StageGuide::detectStage(ex)==3);
+                // Blueprint evaluation + dynamic action queue
+                auto ev=StageGuide::evaluate(0,1,ex,tc.book,tc.art);
+                assert(!ev.actions.empty());
+                bool hasTrainSp=false;
+                for(const auto& a:ev.actions)if(a.kind==BlueprintAction::kindTrainSp && a.trainUid==99)hasTrainSp=true;
+                assert(hasTrainSp);
+                // Metal carry recommendations for all 3 tiers
+                for(int t=0;t<3;++t){
+                    auto recs=StageGuide::recommendMetalCarries(t,ex,tc.book,tc.art);
+                    assert(!recs.empty());
+                    for(const auto& r:recs){
+                        assert(tc.book.entries.contains(r.species));
+                        assert(tc.art.talentInfo.contains(r.recSkills[0]));
+                        assert(tc.art.talentInfo.contains(r.recSkills[1]));
+                    }
+                }
+                // UI render (checklist + slot 3-skill view) + one-click train SP + apply + undo
+                tc.act(Controls::stageToggle);tc.paint(tg);
+                tc.act(Controls::stageArch,0);tc.act(Controls::stageTier,1);tc.paint(tg);
+                tc.act(Controls::stageSlot,0);tc.paint(tg);
+                auto pinsBefore=tc.pins.counts;
+                tc.act(Controls::stageApply);
+                assert(tc.pins.counts.size()>pinsBefore.size());
+                assert(tc.pins.hasMonsterSkill(132+Book::offset,L"攻击力提升３"));
+                tc.act(Controls::undoWish);
+                assert(tc.pins.counts==pinsBefore);
+                // Send precursor carrier #99 directly to TrainingPlanner with goalSp
+                tc.act(Controls::stageTrainSkill,1); // slot 0, skill 1 (攻击力提升３ -> precursor 攻击力提升１)
+                assert(tc.trainingView);
+                bool queued99=false;
+                for(const auto& g:tc.trainer.manualTrainees)
+                    if(g.uid==99 && g.kind==TraineeGoal::goalSp && g.skillTree==L"攻击力提升１" && g.targetValue==85)queued99=true;
+                assert(queued99);
+                // Training guide UI render + add EXP carry
+                tc.act(Controls::trainToggle);tc.act(Controls::trainOpenGuide);tc.paint(tg);
+                tc.act(Controls::trainGuideWish,0);
+                assert(tc.pins.counts.size()>pinsBefore.size());
+                tc.act(Controls::undoWish);
+                assert(tc.pins.counts==pinsBefore);
+            }
+            std::filesystem::remove_all(trainDir);
+            std::cout<<"Training planner, metal carry, stage builds, 3-tier EXP queue, graduation, persistence and scout scene OK\n";
+        }
         std::filesystem::remove(root/L"display.ini");std::filesystem::remove(root/L"targets.txt");std::filesystem::remove(root);
     }
     GdiplusShutdown(token);std::cout<<"Controls, persistence, reset and rendering OK\n";

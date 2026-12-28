@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Text;
 using System.Drawing;
@@ -105,6 +105,44 @@ sealed partial class Journal : Form {
         foreach(var p in Process.GetProcessesByName("DragonQuestMonsters4-Win64-Shipping"))using(p){id=p.Id;}
         return id;
     }
+    static long StockMinute(string file){
+        if(!File.Exists(file))return 0;
+        using(var stream=new StreamReader(file)){
+            string[] parts=(stream.ReadLine()??"").Split(' ');
+            int y,m,d,h,min,n;
+            if(parts.Length!=7 || parts[0]!="DQM4-26482399" || !Int32.TryParse(parts[1],out y) ||
+                !Int32.TryParse(parts[2],out m) || !Int32.TryParse(parts[3],out d) ||
+                !Int32.TryParse(parts[4],out h) || !Int32.TryParse(parts[5],out min) ||
+                !Int32.TryParse(parts[6],out n) || n<1 || y<2020 || y>9999 || m<1 || m>12 ||
+                d<1 || d>31 || h<0 || h>23 || min<0 || min>59)return 0;
+            return (((y*100L+m)*100+d)*100+h)*100+min;
+        }
+    }
+    static string StockPath(string local,string shared){
+        string profile=Path.Combine(local,"profile.ini"),active=Path.Combine(shared,"profile.ini");
+        string[] pf=File.Exists(profile)?File.ReadAllText(profile).Trim().Split(' '):new string[0];
+        string[] remote=File.Exists(active)?File.ReadAllText(active).Trim().Split(' '):new string[0];
+        bool manual=pf.Length>=2 && (pf[0]=="DQM4-profile-v1" || (pf[0]=="DQM4-profile-v2" && pf[1]=="slot"));
+        string hash=AutoHash(remote);
+        if(hash==null || (manual && File.GetLastWriteTimeUtc(profile)>File.GetLastWriteTimeUtc(active))){
+            hash=AutoHash(pf);
+            if(hash==null){
+                int i=pf.Length>0 && pf[0]=="DQM4-profile-v1"?1:2;
+                string slot=manual && pf.Length>i?pf[i]:"";
+                return Path.Combine(local,slot=="1" || slot=="2" || slot=="3"?"ranch-"+slot+".txt":"ranch.txt");
+            }
+        }
+        string name="ranch-save-"+hash+".txt";
+        string here=Path.Combine(local,name),there=Path.Combine(shared,name);
+        long a=StockMinute(here),b=StockMinute(there);
+        if(a!=b)return a>b?here:there;
+        return File.GetLastWriteTimeUtc(here)>File.GetLastWriteTimeUtc(there)?here:there;
+    }
+    static string AutoHash(string[] fields){
+        ulong id;
+        return fields.Length>=3 && fields[0]=="DQM4-profile-v2" && fields[1]=="auto" && fields[2].Length==16 &&
+            UInt64.TryParse(fields[2],System.Globalization.NumberStyles.AllowHexSpecifier,null,out id) && id!=0?fields[2]:null;
+    }
     void RefreshHome(){
         try{
             string file=At(@"build\session-owner.txt");
@@ -113,16 +151,8 @@ sealed partial class Journal : Form {
             missing=resident && !File.Exists(mark.Split('|')[0]);
             gameRunning=GameId()!=0;
             Guide();
-            string goals=At(@"build\targets.txt"),skillGoals=At(@"build\skills.txt"),stock=At(@"build\ranch.txt");
-            string profFile=At(@"build\profile.ini");
-            if(File.Exists(profFile)){
-                string[] pf=File.ReadAllText(profFile).Trim().Split(new[]{' ','\t','\r','\n'},StringSplitOptions.RemoveEmptyEntries);
-                if(pf.Length>=2 && pf[0]=="DQM4-profile-v1" && (pf[1]=="1" || pf[1]=="2" || pf[1]=="3"))
-                    stock=At(@"build\ranch-"+pf[1]+".txt");
-                else if(pf.Length>=3 && pf[0]=="DQM4-profile-v2" && pf[1]=="auto" && pf[2].Length==16)
-                    stock=At(@"build\ranch-save-"+pf[2]+".txt");
-            }
-            if(!File.Exists(stock))stock=At(@"build\ranch.txt");
+            string goals=At(@"build\targets.txt"),skillGoals=At(@"build\skills.txt");
+            string stock=StockPath(At("build"),Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DQM4Helper","Ranch"));
             int n=File.Exists(goals)?File.ReadAllLines(goals).Length:0;
             if(File.Exists(skillGoals))foreach(string sl in File.ReadAllLines(skillGoals))if(sl.StartsWith("SKILL "))n++;
             string progress="牧场等待首次同步";

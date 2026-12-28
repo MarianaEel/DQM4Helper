@@ -5,7 +5,8 @@
 #include <array>
 #include <tuple>
 #include "bestiary.hpp"
-#include "party.hpp"
+#include "training.hpp"
+#include "stage_builds.hpp"
 namespace hud {
 using namespace dqm4::v1;
 // Only navigation state is reversible. Inventory, wishes and recipe edits stay live.
@@ -25,7 +26,13 @@ struct JournalPage {
           showTraining=320,trainingPrev,trainingNext,openTrainingRow,showAdvisor,
           buildFilter,buildSelect,buildLock,buildRoles,partyToggle,partyScene,partyCost,partyRow,partyBack,partyAdopt,partyUndo,partySaved,partySteps,
           huntSetup,huntPage,huntArea,huntRegion,huntTime,huntLimit,huntBreed,huntStory,huntConfirm,huntPreview,huntParty,huntList,
-          advisorSingle,advisorDex,advisorWish};
+          advisorSingle,advisorDex,advisorWish,
+          trainToggle,trainMode,trainTier,trainCarryCap,trainSlot,trainLockCarry,
+          trainGoalKind,trainGoalDelta,trainGoalPreset,trainGoalSkill,trainPromote,trainRemove,
+          trainAutoWish,trainMonitor,trainRotate,trainOpenPicker,trainPickerFilter,trainPickerPage,trainPickerAdd,
+          trainOpenPaddock,trainPaddockPage,trainPaddockPromote,trainOpenGuide,trainGuideWish,trainToRoutes,
+          stageToggle,stageArch,stageTier,stageSlot,stageRightToggle,stageAction,stageTrainSkill,stageApply,stageApplySlot,stageMemberDex,
+          routeTabTree,routeTabRecipe,chooseRouteRecipe,routeRecipePrev,routeRecipeNext};
     static_assert(setSkillSource+5<=setSkillState && setSkillState+3<=setSpotSource);
     int tab=nearby,page=0;
     Species selected=0,previewId=0,infoId=0,bindMonster=0;
@@ -60,18 +67,22 @@ struct Controls : JournalPage {
     std::optional<WishEdit> lastWish;
     std::wstring replacement;
     bool preferenceOpen=false,profileOpen=false,wishSaveError=false;
-    bool trainingOpen=false;
+    bool trainingOpen=false,routeRecipeOpen=false;
     BuildAdvisor advisor;
     PartyPlanner squad;
+    TrainingPlanner trainer;
     Exploration exploration;
     bool exploring=false,showHunt=false,previewG=false;
     bool partyView=true;
+    bool stageView=false;
+    int stageArchIdx=0,stageTierIdx=0,stageSlotIdx=0,stageRightMode=0; // 0=行动清单, 1=槽位三栏蓝图
+    bool trainingView=false;
     bool roleView=false;
-    int trainingPage=0;
+    int trainingPage=0,routeRecipePage=0;
     uint64_t estimateRevision=0;
     std::array<RouteEstimate,4> estimates;
     std::function<void(int)> onProfileChanged;
-    static constexpr const wchar_t* prefs[]={L"均衡",L"少配种",L"少招募",L"优先驯服"};
+    static constexpr const wchar_t* prefs[]={L"均衡",L"少配种",L"省材料",L"直接抓"};
     Options opts;
     bool editLabels=false,quickOpen=false;
     Tag currentTag=Tag::material;
@@ -459,11 +470,49 @@ struct Controls : JournalPage {
         if(action!=undoWish)lastWish=std::move(edit);
         cursor=-1;
     }
+    void applyGoalBundle(const std::wstring& bundleName,
+                         const std::vector<std::pair<Species,std::vector<std::wstring>>>& items){
+        WishEdit edit{pins,book.priority,tab,bindMonster,{}};
+        int addedMonsters=0,addedSkills=0;
+        for(const auto& [sid,skList]:items){
+            if(!book.entries.contains(sid))continue;
+            if(!pins.counts.contains(sid)){
+                pins.counts[sid]=std::clamp((frozen?frozen->lookup(sid).owned.value_or(0):0)+1,1,999);
+                if(names.contains(sid))pins.labels[sid]=names[sid];
+                ++addedMonsters;
+            }
+            for(const auto& skName:skList){
+                if(!art.talentInfo.contains(skName))continue;
+                if(!pins.hasMonsterSkill(sid,skName) && pins.toggleMonsterSkill(sid,skName))++addedSkills;
+            }
+        }
+        edit.message=L"已加入「"+bundleName+L"」("+std::to_wstring(addedMonsters)+L"怪 / "+
+                     std::to_wstring(addedSkills)+L"技能)  ·  可 Ctrl+Z 撤销";
+        bool ok=true;
+        if(wishSaveError || edit.before.counts!=pins.counts)ok=pins.save(directory/L"targets.txt");
+        if(wishSaveError || edit.before.skills!=pins.skills || edit.before.monsterSkills!=pins.monsterSkills)
+            ok=pins.saveSkills(directory/L"skills.txt") && ok;
+        wishSaveError=!ok;
+        book.dirty=true;
+        lastWish=std::move(edit);
+        cursor=-1;
+    }
     std::shared_ptr<const Snapshot> frozen;
     std::vector<Species> ids;
     std::map<Species,std::string> names;
     float zoom=1;
     bool opened() const { return hwnd && IsWindowVisible(hwnd) && !IsIconic(hwnd); }
+    Species activeRouteMonster()const{
+        if(routeSkillIdx>=0)return 0;
+        if(routeTarget && pins.counts.contains(routeTarget) && book.entries.contains(routeTarget))return routeTarget;
+        if(book.priority && pins.counts.contains(book.priority) && book.entries.contains(book.priority))return book.priority;
+        for(const auto& [pid,_]:pins.counts)if(book.entries.contains(pid))return pid;
+        return 0;
+    }
+    bool isRouteSkillActive()const{
+        auto sk=pins.allWantedSkills();
+        return routeSkillIdx>=0 && routeSkillIdx<int(sk.size());
+    }
     bool choosingOption()const{return quickOpen || filterOpen || sortOpen || trainingOpen || advisorOpen || preferenceOpen || profileOpen || !replacement.empty();}
     bool canUndoWish()const{
         return lastWish && !choosingOption() && (tab==goals ||
@@ -687,7 +736,7 @@ struct Controls : JournalPage {
     }
     void show(HWND owner,std::shared_ptr<const Snapshot> snapshot){
         cursor=-1;
-        advisorOpen=false;trainingOpen=false;preferenceOpen=false;profileOpen=false;quickOpen=false;editLabels=false;replacement.clear();lastWish.reset();
+        advisorOpen=false;trainingOpen=false;preferenceOpen=false;routeRecipeOpen=false;profileOpen=false;quickOpen=false;editLabels=false;replacement.clear();lastWish.reset();
         selected=0;history.clear();bindMonster=0;bindUnit=0;selectedUnit=0;infoPage=0;previewId=0;locked=skillLocked=filterOpen=sortOpen=false;
         game=owner;frozen=std::move(snapshot);hover=-1;page=0;
         if(!offline && !frozen && tab==nearby)tab=dex;
@@ -728,6 +777,22 @@ struct Controls : JournalPage {
             if(exploring){
                 int per=9,pages=std::max(1,(int(exploration.zones.size())+per-1)/per);
                 exploration.page=std::clamp(exploration.page+delta,0,pages-1);
+            }else if(trainingView){
+                if(trainer.rightMode==1){
+                    int per=7,n=int(trainer.pickerUnits(book,pins).size());
+                    int pages=std::max(1,(n+per-1)/per);
+                    trainer.pickerPage=std::clamp(trainer.pickerPage+delta,0,pages-1);
+                }else if(trainer.rightMode==2){
+                    int per=6,n=int(trainer.paddockSlots.size());
+                    int pages=std::max(1,(n+per-1)/per);
+                    trainer.paddockPage=std::clamp(trainer.paddockPage+delta,0,pages-1);
+                }else{
+                    int n=int(trainer.activeSlots.size());
+                    if(n>0)trainer.selectedSlot=std::clamp((trainer.selectedSlot<0?0:trainer.selectedSlot)+delta,0,n-1);
+                }
+            }else if(stageView){
+                stageSlotIdx=std::clamp(stageSlotIdx+delta,0,3);
+                stageRightMode=1;
             }else if(partyView && !showHunt){
                 int n=int(squad.plan().members.size());
                 if(n>0)squad.row=std::clamp((squad.row<0?0:squad.row)+delta,0,n-1);
@@ -741,7 +806,7 @@ struct Controls : JournalPage {
         }
         if(action>=buildFilter && action<=advisorWish){
             if(!inAdvisor())return;
-            if(action==advisorSingle){exploring=false;partyView=false;roleView=false;showHunt=false;squad.row=-1;}
+            if(action==advisorSingle){exploring=false;partyView=false;stageView=false;trainingView=false;roleView=false;showHunt=false;squad.row=-1;}
             if(action==advisorDex && book.entries.contains(id)){
                 enterPage(dex);advisorOpen=false;selected=id;
                 populate();hover=-1;
@@ -753,9 +818,10 @@ struct Controls : JournalPage {
                 if(hwnd){SetFocus(hwnd);InvalidateRect(hwnd,nullptr,FALSE);}
                 return;
             }
-            if(action==huntSetup){exploring=true;partyView=false;roleView=false;showHunt=false;squad.row=-1;}
+            if(action==huntSetup){exploring=true;partyView=false;stageView=false;trainingView=false;roleView=false;showHunt=false;squad.row=-1;}
             if(action==huntList)showHunt=!showHunt;
-            if(action==huntParty){squad.withCatch=!squad.withCatch;squad.viewing=false;squad.generation=0;}
+            if(action==huntParty && !exploration.limit){act(huntSetup);return;}
+            if(action==huntParty){squad.withCatch=!squad.withCatch;squad.viewing=false;}
             if(action==huntPage)exploration.page=int(id);
             if(action>=huntArea && action<=huntPreview && book.hasProfile() && !book.waitingForSave){
                 auto& e=exploration;
@@ -776,7 +842,7 @@ struct Controls : JournalPage {
                 if(!e.breeding && !previewG && (advisor.filter==2 || advisor.filter==3))advisor.filter=0;
                 squad.row=-1;squad.viewing=false;
             }
-            if(action==partyToggle || action==buildRoles){exploring=false;showHunt=false;}
+            if(action==partyToggle || action==buildRoles){exploring=false;stageView=false;trainingView=false;showHunt=false;}
             if(action==partyToggle){partyView=true;roleView=false;squad.row=-1;}
             if(action==buildRoles){roleView=true;partyView=false;}
             if(action==partyScene && id<3){squad.scene=int(id);squad.viewing=false;squad.row=-1;}
@@ -798,11 +864,187 @@ struct Controls : JournalPage {
             if(hwnd){SetFocus(hwnd);InvalidateRect(hwnd,nullptr,FALSE);}
             return;
         }
+        if(action>=stageToggle && action<=stageMemberDex){
+            if(!inAdvisor())return;
+            const auto& archs=StageGuide::archetypes();
+            if(action==stageToggle){
+                stageView=true;partyView=false;trainingView=false;roleView=false;exploring=false;showHunt=false;squad.row=-1;
+                stageTierIdx=StageGuide::detectStage(exploration);
+                stageRightMode=0;
+            }else if(action==stageArch && id<archs.size()){
+                stageArchIdx=int(id);stageRightMode=0;
+            }else if(action==stageTier && id<4){
+                stageTierIdx=int(id);stageRightMode=0;
+            }else if(action==stageSlot && id<4){
+                stageSlotIdx=int(id);stageRightMode=1;
+            }else if(action==stageRightToggle){
+                stageRightMode=stageRightMode==0?1:0;
+            }else if(action==stageAction){
+                auto ev=StageGuide::evaluate(stageArchIdx,stageTierIdx,exploration,book,art);
+                if(id<ev.actions.size()){
+                    const auto& a=ev.actions[id];
+                    if(a.kind==BlueprintAction::kindTrainSp && a.trainUid){
+                        if(a.done){
+                            enterPage(routes);advisorOpen=false;populate();
+                        }else if(const auto* u=book.findUnit(a.trainUid)){
+                            trainer.addSpTrainee(*u,a.trainSkill,a.trainTargetSp,L"进化 "+a.trainSkill);
+                            trainingView=true;stageView=false;trainer.rightMode=0;
+                        }
+                    }else if(a.kind==BlueprintAction::kindWishSlot && a.wishSpecies){
+                        applyGoalBundle(book.name(a.wishSpecies),{{a.wishSpecies,a.wishSkills}});
+                    }else if(a.kind==BlueprintAction::kindCarry){
+                        if(a.done){
+                            trainingView=true;stageView=false;trainer.rightMode=0;
+                        }else if(a.wishSpecies){
+                            applyGoalBundle(book.name(a.wishSpecies)+L" · 经验打手",{{a.wishSpecies,a.wishSkills}});
+                        }
+                    }
+                }
+            }else if(action==stageTrainSkill && id<3){
+                auto ev=StageGuide::evaluate(stageArchIdx,stageTierIdx,exploration,book,art);
+                const auto& sk=ev.slots[std::clamp(stageSlotIdx,0,3)].skills[id];
+                if(sk.carrierUid && !sk.precursorTree.empty()){
+                    if(const auto* u=book.findUnit(sk.carrierUid)){
+                        trainer.addSpTrainee(*u,sk.precursorTree,sk.requiredSp,L"进化 "+sk.evolveStep);
+                        trainingView=true;stageView=false;trainer.rightMode=0;
+                    }
+                }
+            }else if(action==stageApplySlot){
+                const auto& arch=archs[std::clamp(stageArchIdx,0,int(archs.size())-1)];
+                const auto& sc=arch.slots[std::clamp(stageSlotIdx,0,3)];
+                Species sp=sc.speciesAt(stageTierIdx);
+                std::vector<std::wstring> sks;
+                for(const wchar_t* s:sc.skillsAt(stageTierIdx))if(s && *s)sks.emplace_back(s);
+                applyGoalBundle(book.name(sp)+L" · "+sc.roleLabel,{{sp,std::move(sks)}});
+            }else if(action==stageApply){
+                const auto& arch=archs[std::clamp(stageArchIdx,0,int(archs.size())-1)];
+                std::vector<std::pair<Species,std::vector<std::wstring>>> bundle;
+                for(const auto& sc:arch.slots){
+                    std::vector<std::wstring> sks;
+                    for(const wchar_t* s:sc.skillsAt(stageTierIdx))if(s && *s)sks.emplace_back(s);
+                    bundle.push_back({sc.speciesAt(stageTierIdx),std::move(sks)});
+                }
+                applyGoalBundle(std::wstring(arch.title)+L" "+StageGuide::stageShort[std::clamp(stageTierIdx,0,3)],bundle);
+            }else if(action==stageMemberDex && book.entries.contains(id)){
+                enterPage(dex);advisorOpen=false;selected=id;
+                populate();hover=-1;
+                if(hwnd){SetFocus(hwnd);InvalidateRect(hwnd,nullptr,FALSE);}
+                return;
+            }
+            cursor=hover=-1;
+            if(hwnd){SetFocus(hwnd);InvalidateRect(hwnd,nullptr,FALSE);}
+            return;
+        }
+        if(action>=trainToggle && action<=trainToRoutes){
+            if(!inAdvisor())return;
+            if(action==trainToggle){
+                trainingView=true;partyView=false;stageView=false;roleView=false;exploring=false;showHunt=false;squad.row=-1;
+                trainer.rightMode=0;
+            }else if(action==trainMode && id<2){
+                trainer.mode=int(id);
+                trainer.carrySlots=std::clamp(trainer.carrySlots,trainer.minCarrySlots(),trainer.maxCarrySlots());
+                trainer.persist();
+            }else if(action==trainTier && id<3){
+                trainer.tier=int(id);trainer.persist();
+            }else if(action==trainCarryCap && id>=1 && id<=3){
+                trainer.carrySlots=std::clamp(int(id),trainer.minCarrySlots(),trainer.maxCarrySlots());
+                trainer.persist();
+            }else if(action==trainSlot && id<trainer.activeSlots.size()){
+                trainer.selectedSlot=int(id);trainer.rightMode=0;
+            }else if(action==trainLockCarry && id<trainer.carryPool.size()){
+                trainer.toggleLockCarry(trainer.carryPool[id].uid);
+            }else if(action==trainAutoWish){
+                trainer.autoWishlist=!trainer.autoWishlist;trainer.persist();
+            }else if(action==trainMonitor){
+                trainer.monitoring=!trainer.monitoring;trainer.alertDismissed=false;trainer.persist();
+            }else if(action==trainRotate){
+                trainer.rotateGraduated();
+            }else if(action==trainOpenPicker){
+                trainer.rightMode=trainer.rightMode==1?0:1;trainer.pickerPage=0;
+            }else if(action==trainPickerFilter && id<3){
+                trainer.pickerFilter=int(id);trainer.pickerPage=0;
+            }else if(action==trainPickerPage){
+                trainer.pickerPage=int(id);
+            }else if(action==trainPickerAdd){
+                auto list=trainer.pickerUnits(book,pins);
+                if(id<list.size()){
+                    uint32_t addedUid=list[id]->uid;
+                    trainer.addOrUpdateTrainee(*list[id],art);
+                    trainer.sync(advisor,book,art,pins,directory);
+                    trainer.rightMode=0;
+                    for(int i=0;i<int(trainer.activeSlots.size());++i)
+                        if(trainer.activeSlots[i].uid()==addedUid){trainer.selectedSlot=i;break;}
+                }
+            }else if(action==trainOpenPaddock){
+                trainer.rightMode=trainer.rightMode==2?0:2;trainer.paddockPage=0;
+            }else if(action==trainPaddockPage){
+                trainer.paddockPage=int(id);
+            }else if(action==trainPaddockPromote && id<trainer.paddockSlots.size()){
+                if(auto* g=trainer.ensureManual(trainer.paddockSlots[id])){
+                    g->preferFront=true;trainer.persist();
+                }
+            }else if(action==trainOpenGuide){
+                trainer.rightMode=trainer.rightMode==3?0:3;
+            }else if(action==trainGuideWish){
+                auto recs=StageGuide::recommendMetalCarries(trainer.tier,exploration,book,art);
+                if(id<recs.size()){
+                    const auto& rec=recs[id];
+                    std::vector<std::wstring> sks;
+                    for(const auto& s:rec.recSkills)if(!s.empty())sks.push_back(s);
+                    applyGoalBundle(book.name(rec.species)+L" · 经验打手",{{rec.species,std::move(sks)}});
+                }
+            }else if(action==trainToRoutes){
+                enterPage(routes);advisorOpen=false;
+                populate();hover=-1;
+                if(hwnd){SetFocus(hwnd);InvalidateRect(hwnd,nullptr,FALSE);}
+                return;
+            }else if(trainer.selectedSlot>=0 && trainer.selectedSlot<int(trainer.activeSlots.size())){
+                const auto& cur=trainer.activeSlots[trainer.selectedSlot];
+                if(!cur.isCarry && cur.unit){
+                    if(action==trainRemove){
+                        trainer.removeTrainee(cur.uid());
+                    }else if(auto* g=trainer.ensureManual(cur)){
+                        if(action==trainGoalKind && id<4){
+                            g->kind=int(id);
+                            if(g->kind==TraineeGoal::goalLevel)g->targetValue=std::max(10,cur.unit->level<10?10:std::min(100,((cur.unit->level/10)+1)*10));
+                            else if(g->kind==TraineeGoal::goalPlus)g->targetValue=std::min(100,std::max(10,cur.unit->plus+10));
+                            else if(g->kind==TraineeGoal::goalSp){
+                                if(g->skillTree.empty() && !cur.unit->skills.empty())g->skillTree=cur.unit->skills.front().name;
+                                auto [evName,evSp]=TrainingPlanner::directEvolution(art,g->skillTree);
+                                g->evolveTarget=evName;
+                                g->targetValue=evSp?evSp:TrainingPlanner::treeMaxSp(art,g->skillTree);
+                            }
+                            trainer.persist();
+                        }else if(action==trainGoalDelta && id<4){
+                            static constexpr int deltas[]={-10,-1,1,10};
+                            int lo=g->kind==TraineeGoal::goalSp?10:1;
+                            int hi=g->kind==TraineeGoal::goalSp?200:100;
+                            g->targetValue=std::clamp(g->targetValue+deltas[id],lo,hi);
+                            trainer.persist();
+                        }else if(action==trainGoalPreset && id>=1 && id<=200){
+                            g->targetValue=int(id);trainer.persist();
+                        }else if(action==trainGoalSkill && id<cur.unit->skills.size()){
+                            g->kind=TraineeGoal::goalSp;
+                            g->skillTree=cur.unit->skills[id].name;
+                            auto [evName,evSp]=TrainingPlanner::directEvolution(art,g->skillTree);
+                            g->evolveTarget=evName;
+                            g->targetValue=evSp?evSp:TrainingPlanner::treeMaxSp(art,g->skillTree);
+                            trainer.persist();
+                        }else if(action==trainPromote){
+                            g->preferFront=!g->preferFront;trainer.persist();
+                        }
+                    }
+                }
+            }
+            cursor=hover=-1;
+            if(hwnd){SetFocus(hwnd);InvalidateRect(hwnd,nullptr,FALSE);}
+            return;
+        }
         if(action!=quickMode)quickOpen=false;
         if(action>=nearby && action<=settings)editLabels=false;
         if(action!=prefer)preferenceOpen=false;
         if(action==showTraining){
-            trainingOpen=!trainingOpen;trainingPage=0;cursor=-1;
+            trainingOpen=!trainingOpen;if(trainingOpen){preferenceOpen=false;routeRecipeOpen=false;}trainingPage=0;cursor=-1;
         }else if(action==trainingPrev || action==trainingNext){
             trainingPage=std::max(0,trainingPage+(action==trainingPrev?-1:1));cursor=-1;
         }else trainingOpen=false;
@@ -814,7 +1056,7 @@ struct Controls : JournalPage {
             routeTarget=row.target;
             routePillOffset=routeSkillIdx<0?int(std::distance(pins.counts.begin(),pins.counts.find(routeTarget))):
                 int(pins.counts.size())+routeSkillIdx;
-            skillDrillStack.clear();treeView=true;routeFocusOnly=true;page=0;cursor=-1;
+            skillDrillStack.clear();treeView=true;routeRecipeOpen=false;routeFocusOnly=true;page=0;cursor=-1;
         }
         if(action!=profileMenu)profileOpen=false;
         if(action==showAdvisor){
@@ -962,7 +1204,7 @@ struct Controls : JournalPage {
             }
         }
         if(action>=nearby && action<=settings){
-            history.clear();tab=action;advisorOpen=false;page=0;cursor=-1;selected=bindMonster=0;bindUnit=0;
+            history.clear();tab=action;advisorOpen=false;routeRecipeOpen=false;routeRecipePage=0;page=0;cursor=-1;selected=bindMonster=0;bindUnit=0;
             if(action==nearby && !offline)ranchView=showField;
             filterOpen=sortOpen=hoverSkill=false;hoverTrait.clear();infoPage=0;infoMode=attributes;
         }
@@ -1003,9 +1245,29 @@ struct Controls : JournalPage {
             filterOpen=false;sortOpen=!sortOpen;hoverTrait.clear();hoverSkill=false;cursor=-1;
             if(hwnd)SetFocus(hwnd);
         }
-        if(action==toggleTree){treeView=!treeView;hoverTrait.clear();hoverSkill=false;cursor=-1;}
-        if(action==selectRouteTarget && id && book.entries.contains(id)){treeView=true;routeTarget=id;routeSkillIdx=-1;skillDrillStack.clear();page=0;cursor=-1;}
-        if(action==selectRouteSkill){treeView=true;routeSkillIdx=int(id);skillDrillStack.clear();page=0;cursor=-1;}
+        if(action==toggleTree){treeView=!treeView;routeRecipeOpen=false;preferenceOpen=false;trainingOpen=false;hoverTrait.clear();hoverSkill=false;cursor=-1;}
+        if(action==routeTabTree){treeView=true;routeRecipeOpen=false;preferenceOpen=false;trainingOpen=false;hoverTrait.clear();hoverSkill=false;cursor=-1;}
+        if(action==routeTabRecipe){
+            preferenceOpen=false;trainingOpen=false;
+            if(isRouteSkillActive() && !id){routeRecipeOpen=false;treeView=false;}
+            else{
+                if(id && book.entries.contains(id)){routeTarget=id;routeSkillIdx=-1;}
+                routeRecipeOpen=true;routeRecipePage=0;treeView=true;
+            }
+            hoverTrait.clear();hoverSkill=false;cursor=-1;
+        }
+        if(action==chooseRouteRecipe){
+            Species rt=activeRouteMonster();
+            if(rt && book.entries.contains(rt) && id<book.entries.at(rt).recipes.size()){
+                if(book.chosen.contains(rt) && book.chosen.at(rt)==id)book.chosen.erase(rt);
+                else book.chosen[rt]=id;
+                preferences();
+            }
+        }
+        if(action==routeRecipePrev && routeRecipePage>0){--routeRecipePage;cursor=-1;}
+        if(action==routeRecipeNext){++routeRecipePage;cursor=-1;}
+        if(action==selectRouteTarget && id && book.entries.contains(id)){treeView=true;routeTarget=id;routeSkillIdx=-1;routeRecipePage=0;skillDrillStack.clear();preferenceOpen=false;trainingOpen=false;page=0;cursor=-1;}
+        if(action==selectRouteSkill){treeView=true;routeSkillIdx=int(id);routeRecipeOpen=false;skillDrillStack.clear();preferenceOpen=false;trainingOpen=false;page=0;cursor=-1;}
         if(action==drillSkill && id<art.talentOrder.size()){skillDrillStack.push_back(art.talentOrder[id]);cursor=-1;}
         if(action==drillSkillBack && !skillDrillStack.empty()){skillDrillStack.pop_back();cursor=-1;}
         if(action==toggleRouteFocus){routeFocusOnly=!routeFocusOnly;page=0;cursor=-1;}
@@ -1074,7 +1336,7 @@ struct Controls : JournalPage {
             else book.chosen[selected]=id;
             preferences();
         }
-        if(action==prefer){preferenceOpen=!preferenceOpen;cursor=-1;}
+        if(action==prefer){preferenceOpen=!preferenceOpen;if(preferenceOpen){trainingOpen=false;routeRecipeOpen=false;}cursor=-1;}
         if(action>=setPreference && action<setPreference+4){
             book.preference=action-setPreference;preferences();page=0;cursor=-1;
         }
@@ -1161,7 +1423,7 @@ struct Controls : JournalPage {
         auto row=[&](int index){
             const auto& b=hits[index].rect;
             // Name, quantity and action buttons share a list row despite different heights.
-            if(b.x<440 && b.y>=187 && b.y<517 && !selected && (tab==dex || tab==goals || tab==nearby))
+            if(b.x<440 && b.y>=187 && b.y<517 && !selected && (tab==dex || tab==goals || (tab==nearby && !inAdvisor())))
                 return (b.y-187)/66;
             return b.y;
         };
@@ -1269,6 +1531,243 @@ struct Controls : JournalPage {
         if(previewG)button({706,510,112,32},L"退出试看",huntPreview,true);
     }
     template<class Button>
+    void drawTrainingView(Graphics& g,Button& button){
+        // Left pane: asymmetric roster (carry + 100%/50% trainees) & paddock summary
+        pill(g,{24,180,418,378},0xff141e2e,edgeBlue);
+        button({38,190,82,28},TrainingPlanner::modes[0],trainMode,trainer.mode==0,0);
+        button({124,190,82,28},TrainingPlanner::modes[1],trainMode,trainer.mode==1,1);
+        text(g,L"保姆",214,197,32,12,soft,true);
+        int loC=trainer.minCarrySlots(),hiC=trainer.maxCarrySlots();
+        button({248,190,42,28},std::to_wstring(loC)+L"格",trainCarryCap,trainer.carrySlots==loC,Species(loC));
+        button({294,190,42,28},std::to_wstring(hiC)+L"格",trainCarryCap,trainer.carrySlots==hiC,Species(hiC));
+        button({342,190,86,28},trainer.monitoring?L"原野提醒✓":L"原野提醒",trainMonitor,trainer.monitoring);
+
+        if(trainer.mode==0){
+            text(g,L"阶段",38,227,32,12,soft,true);
+            button({72,222,46,24},TrainingPlanner::tiers[0],trainTier,trainer.tier==0,0);
+            button({122,222,46,24},TrainingPlanner::tiers[1],trainTier,trainer.tier==1,1);
+            button({172,222,58,24},TrainingPlanner::tiers[2],trainTier,trainer.tier==2,2);
+            button({236,222,94,24},L"经验打手推荐",trainOpenGuide,trainer.rightMode==3);
+            button({334,222,94,24},trainer.autoWishlist?L"接愿望单：开":L"接愿望单：关",trainAutoWish,trainer.autoWishlist);
+        }else{
+            button({38,222,150,24},trainer.autoWishlist?L"自动接愿望单：开":L"自动接愿望单：关",trainAutoWish,trainer.autoWishlist);
+            button({194,222,110,24},L"经验打手推荐",trainOpenGuide,trainer.rightMode==3);
+            text(g,L"其余主力格吃经验",310,227,120,12,soft);
+        }
+
+        for(int sideIndex=0;sideIndex<2;++sideIndex){
+            int x=38+198*sideIndex;
+            text(g,std::wstring(sideIndex?L"替补 50%   ":L"主力 100%  ")+std::to_wstring(trainer.slotsUsed[sideIndex])+L" / 4",
+                 x+4,252,184,13,sideIndex?skyBlue:mint,true);
+            int start=sideIndex?trainer.frontCount:0;
+            int end=sideIndex?int(trainer.activeSlots.size()):trainer.frontCount;
+            int rowIdx=0;
+            for(int i=start;i<end && rowIdx<4;++i,++rowIdx){
+                const auto& ts=trainer.activeSlots[i];
+                int y=272+48*rowIdx;
+                bool active=trainer.rightMode==0 && trainer.selectedSlot==i;
+                std::wstring title;
+                if(ts.isCarry)title=(ts.carry.locked?L"🔒 ":L"★ ")+book.name(ts.species())+L" #"+std::to_wstring(ts.uid());
+                else title=(ts.ready?L"✓ ":L"")+book.name(ts.species())+L" #"+std::to_wstring(ts.uid());
+                button({x,y,190,26},title,trainSlot,active,Species(i));
+                std::wstring note;
+                ARGB color=soft;
+                if(ts.isCarry){
+                    note=std::wstring(ts.size()==2?L"L · ":L"")+L"保姆 · "+ts.carry.summary;
+                    color=gold;
+                }else if(ts.unit){
+                    note=std::wstring(ts.size()==2?L"L · ":L"")+ts.trainee.shortLabel(*ts.unit);
+                    color=ts.ready?mint:soft;
+                }
+                text(g,note,x+4,y+27,184,12,color);
+            }
+            if(trainer.slotsUsed[sideIndex]<4 && rowIdx<4){
+                int y=272+48*rowIdx;
+                button({x,y,190,26},L"+ 空位 · 添加培养怪",trainOpenPicker,trainer.rightMode==1);
+                text(g,sideIndex?L"可放替补吃 50% 经验":L"可放主力吃 100% 经验",x+4,y+27,184,12,soft);
+            }
+        }
+
+        rule(g,38,468,390);
+        auto padLabel=L"牧场挂机(25%)："+std::to_wstring(trainer.paddockSlots.size())+L" 只"+
+                      (trainer.readyPaddock?L"（✓ "+std::to_wstring(trainer.readyPaddock)+L" 只已达标）":L"  ·  点此查看");
+        button({38,474,390,28},padLabel,trainOpenPaddock,trainer.rightMode==2 || trainer.readyPaddock>0);
+        button({38,510,126,34},L"+ 加培养怪",trainOpenPicker,trainer.rightMode==1);
+        if(trainer.readyActive>0)
+            button({170,510,134,34},L"一键换下已达标("+std::to_wstring(trainer.readyActive)+L")",trainRotate,true);
+        else
+            button({170,510,134,34},L"看牧场挂机",trainOpenPaddock,trainer.rightMode==2);
+        button({310,510,118,34},L"去配种路线",trainToRoutes);
+
+        // Right pane: 3 context views (0=slot detail/editor, 1=ranch picker, 2=paddock monitor)
+        if(trainer.rightMode==1){
+            text(g,L"添加培养怪（点击入队）",478,194,240,16,white,true);
+            button({756,190,62,28},L"返回",trainOpenPicker);
+            static constexpr const wchar_t* filters[]={L"愿望单相关",L"未满 Lv.10",L"全部牧场"};
+            for(int i=0;i<3;++i)
+                button({478+114*i,224,108,28},filters[i],trainPickerFilter,trainer.pickerFilter==i,Species(i));
+            auto list=trainer.pickerUnits(book,pins);
+            int per=7,pages=std::max(1,(int(list.size())+per-1)/per);
+            trainer.pickerPage=std::clamp(trainer.pickerPage,0,pages-1);
+            if(list.empty()){
+                text(g,L"当前筛选下没有可添加的牧场个体。",478,274,336,14,soft);
+            }else{
+                for(int i=0;i<per && trainer.pickerPage*per+i<int(list.size());++i){
+                    int idx=trainer.pickerPage*per+i;
+                    const auto* u=list[idx];
+                    auto rowLabel=book.name(u->species)+L" #"+std::to_wstring(u->uid)+
+                                  L"   Lv."+std::to_wstring(std::max(0,u->level))+
+                                  (u->plus>0?L"  +"+std::to_wstring(u->plus):L"")+
+                                  (u->size==2?L"  [L]":L"");
+                    button({478,260+i*34,340,30},rowLabel,trainPickerAdd,false,Species(idx));
+                }
+            }
+            if(trainer.pickerPage>0)button({478,512,92,32},L"上一页",trainPickerPage,false,Species(trainer.pickerPage-1));
+            text(g,std::to_wstring(trainer.pickerPage+1)+L" / "+std::to_wstring(pages),608,520,80,14,white);
+            if(trainer.pickerPage+1<pages)button({726,512,92,32},L"下一页",trainPickerPage,false,Species(trainer.pickerPage+1));
+            return;
+        }
+        if(trainer.rightMode==3){
+            auto recs=StageGuide::recommendMetalCarries(trainer.tier,exploration,book,art);
+            int curSt=StageGuide::detectStage(exploration);
+            text(g,std::wstring(L"阶段经验打手 · ")+TrainingPlanner::tiers[trainer.tier],478,192,268,16,gold,true);
+            button({756,190,62,28},L"返回",trainOpenGuide);
+            text(g,std::wstring(L"当前进度：")+StageGuide::stageNames[curSt]+L"  ·  点击右侧一键加愿望单含配招",478,220,340,12,soft);
+            if(recs.empty()){
+                text(g,L"当前进度暂无可推荐打手，请先在「游戏进度」勾选已到地区。",478,260,340,14,soft);
+            }else{
+                for(size_t i=0;i<recs.size() && i<4;++i){
+                    const auto& rec=recs[i];
+                    int y=244+int(i)*68;
+                    bool wished=pins.counts.contains(rec.species);
+                    text(g,book.name(rec.species)+L" ("+rec.rank+L")  ·  敏"+std::to_wstring(rec.speedCap),478,y,236,14,rec.owned?mint:white,true);
+                    button({720,y-2,98,26},wished?L"✓ 已追踪":L"+ 设目标",trainGuideWish,wished,Species(i));
+                    text(g,rec.traitsSummary+L"  ·  配："+rec.recSkills[0]+L"+"+rec.recSkills[1],478,y+21,340,12,skyBlue);
+                    text(g,rec.acquireNote,478,y+39,340,12,rec.owned?mint:gold);
+                    if(i+1<recs.size() && i+1<4)rule(g,478,y+60,340,0xff243348);
+                }
+            }
+            text(g,TrainingPlanner::tierHints[trainer.tier],478,518,340,12,soft);
+            return;
+        }
+        if(trainer.rightMode==2){
+            text(g,L"牧场挂机(25% EXP) · "+std::to_wstring(trainer.paddockSlots.size())+L" 只",478,194,268,16,white,true);
+            button({756,190,62,28},L"返回",trainOpenPaddock);
+            int per=6,pages=std::max(1,(int(trainer.paddockSlots.size())+per-1)/per);
+            trainer.paddockPage=std::clamp(trainer.paddockPage,0,pages-1);
+            if(trainer.paddockSlots.empty()){
+                text(g,L"当前没有排队在牧场挂机的培养对象。",478,250,336,14,soft);
+                text(g,L"当培养队列超过队伍空位时，超出部分会在此监控 25% 经验进度。",478,280,336,13,soft);
+            }else{
+                for(int i=0;i<per && trainer.paddockPage*per+i<int(trainer.paddockSlots.size());++i){
+                    int idx=trainer.paddockPage*per+i;
+                    const auto& ts=trainer.paddockSlots[idx];
+                    int y=232+i*44;
+                    auto title=(ts.ready?L"✓ ":L"")+book.name(ts.species())+L" #"+std::to_wstring(ts.uid());
+                    text(g,title,478,y,236,14,ts.ready?mint:white,true);
+                    if(ts.unit)text(g,ts.trainee.shortLabel(*ts.unit),478,y+20,236,12,ts.ready?mint:soft);
+                    button({722,y+2,96,30},ts.ready?L"已达标":L"顶进主力",trainPaddockPromote,ts.ready,Species(idx));
+                }
+            }
+            if(trainer.paddockPage>0)button({478,512,92,32},L"上一页",trainPaddockPage,false,Species(trainer.paddockPage-1));
+            text(g,std::to_wstring(trainer.paddockPage+1)+L" / "+std::to_wstring(pages),608,520,80,14,white);
+            if(trainer.paddockPage+1<pages)button({726,512,92,32},L"下一页",trainPaddockPage,false,Species(trainer.paddockPage+1));
+            return;
+        }
+
+        // RightMode == 0: detail/editor for selected active slot
+        if(trainer.selectedSlot<0 || trainer.selectedSlot>=int(trainer.activeSlots.size())){
+            text(g,L"点击左侧保姆或培养槽查看与调整",478,260,340,15,soft);
+            return;
+        }
+        const auto& cur=trainer.activeSlots[trainer.selectedSlot];
+        if(cur.isCarry){
+            const auto& c=cur.carry;
+            text(g,L"保姆 · "+book.name(c.species)+L" #"+std::to_wstring(c.uid),478,194,234,16,gold,true);
+            int poolIdx=-1;
+            for(int i=0;i<int(trainer.carryPool.size());++i)if(trainer.carryPool[i].uid==c.uid){poolIdx=i;break;}
+            if(poolIdx>=0)button({718,190,100,28},c.locked?L"🔒 已锁定":L"锁定保姆",trainLockCarry,c.locked,Species(poolIdx));
+            text(g,L"Lv."+std::to_wstring(c.level)+L"  ·  敏捷上限 "+std::to_wstring(c.speedCap)+
+                   L"  ·  体型 "+(c.size==2?L"L(2格)":L"S(1格)"),478,224,340,13,white);
+            text(g,L"特征："+c.summary,478,246,340,13,skyBlue);
+            rule(g,478,272,340);
+            text(g,L"牧场保姆候选（点选锁定/替换）",478,280,340,14,white,true);
+            int shown=0;
+            for(int i=0;i<int(trainer.carryPool.size()) && shown<4;++i){
+                const auto& cand=trainer.carryPool[i];
+                int y=306+shown*46;
+                auto label=(cand.locked?L"🔒 ":L"")+book.name(cand.species)+L" #"+std::to_wstring(cand.uid)+
+                           L"  Lv."+std::to_wstring(cand.level);
+                button({478,y,246,26},label,trainLockCarry,cand.uid==c.uid,Species(i));
+                button({730,y,88,26},cand.locked?L"解锁":L"锁定换上",trainLockCarry,cand.locked,Species(i));
+                text(g,std::wstring(cand.size==2?L"L · ":L"")+cand.summary,482,y+27,334,12,soft);
+                ++shown;
+            }
+            rule(g,478,496,340);
+            text(g,trainer.mode==0?TrainingPlanner::tierHints[trainer.tier]:
+                 L"推图带练按综合战力挑选保姆，剩余主力格全吃 100% 经验。",478,504,340,12,soft);
+            return;
+        }
+
+        // Trainee graduation goal editor
+        if(!cur.unit){
+            text(g,L"该个体已不在当前牧场快照中",478,240,340,14,gold);
+            return;
+        }
+        const auto& u=*cur.unit;
+        const auto& tg=cur.trainee;
+        text(g,std::wstring(cur.line==0?L"主力100% · ":L"替补50% · ")+book.name(u.species)+L" #"+std::to_wstring(u.uid),
+             478,194,340,16,cur.ready?mint:white,true);
+        text(g,L"Lv."+std::to_wstring(std::max(0,u.level))+L"   加值 +"+std::to_wstring(std::max(0,u.plus))+
+               L"   余点 "+std::to_wstring(std::max(0,u.unspentSp))+L" SP",478,220,340,13,white);
+        text(g,tg.shortLabel(u),478,242,340,13,cur.ready?mint:gold,true);
+        rule(g,478,264,340);
+        text(g,L"毕业线设置",478,272,120,13,soft,true);
+        for(int k=0;k<4;++k)
+            button({478+k*86,292,80,28},TraineeGoal::kindNames[k],trainGoalKind,tg.kind==k,Species(k));
+
+        if(tg.kind==TraineeGoal::goalForever){
+            text(g,L"常驻培养：不触发达标提醒，适合终极成品持续冲级。",478,334,340,13,soft);
+        }else{
+            button({478,330,50,28},L"-10",trainGoalDelta,false,0);
+            button({532,330,44,28},L"-1",trainGoalDelta,false,1);
+            std::wstring valLabel=tg.kind==TraineeGoal::goalLevel?L"目标 Lv."+std::to_wstring(tg.targetValue):
+                                  tg.kind==TraineeGoal::goalPlus?L"目标 +"+std::to_wstring(tg.targetValue):
+                                  L"目标 "+std::to_wstring(tg.targetValue)+L" SP";
+            text(g,valLabel,584,335,126,15,gold,true);
+            button({716,330,44,28},L"+1",trainGoalDelta,false,2);
+            button({764,330,54,28},L"+10",trainGoalDelta,false,3);
+
+            if(tg.kind==TraineeGoal::goalLevel){
+                button({478,368,108,28},L"Lv.10 配种",trainGoalPreset,tg.targetValue==10,10);
+                button({592,368,86,28},L"Lv.20",trainGoalPreset,tg.targetValue==20,20);
+                button({684,368,134,28},L"Lv.30 凑加值",trainGoalPreset,tg.targetValue==30,30);
+            }else if(tg.kind==TraineeGoal::goalPlus){
+                button({478,368,78,28},L"+10",trainGoalPreset,tg.targetValue==10,10);
+                button({562,368,78,28},L"+25",trainGoalPreset,tg.targetValue==25,25);
+                button({646,368,78,28},L"+50",trainGoalPreset,tg.targetValue==50,50);
+                button({730,368,88,28},L"+100",trainGoalPreset,tg.targetValue==100,100);
+            }else if(tg.kind==TraineeGoal::goalSp){
+                for(size_t k=0;k<u.skills.size() && k<3;++k){
+                    const auto& sk=u.skills[k];
+                    auto [evName,evSp]=TrainingPlanner::directEvolution(art,sk.name);
+                    int goal=evSp?evSp:TrainingPlanner::treeMaxSp(art,sk.name);
+                    auto skLabel=sk.name+L"  "+std::to_wstring(std::max(0,sk.sp))+L"/"+std::to_wstring(goal)+
+                                 (evName.empty()?L"":L" → "+evName);
+                    button({478,366+int(k)*30,340,26},skLabel,trainGoalSkill,tg.skillTree==sk.name,Species(k));
+                }
+                if(u.skills.empty())text(g,L"该个体暂无已同步技能树。",478,374,340,13,soft);
+            }
+        }
+        button({478,466,164,32},tg.preferFront?L"取消优先主力":L"优先主力 100%",trainPromote,tg.preferFront);
+        button({650,466,168,32},L"移出培养队列",trainRemove);
+        if(cur.ready)
+            button({478,508,340,34},L"✓ 已达标 · 点此前往配种路线",trainToRoutes,true);
+        else
+            text(g,L"达标后会在左侧高亮，并在原野浮窗提示换人。",478,516,340,12,soft);
+    }
+
+    template<class Button>
     void drawAdvisorFull(Graphics& g,Button& button){
         if(reserveLoadError){advisor={};squad={};}
         else{
@@ -1281,20 +1780,106 @@ struct Controls : JournalPage {
             advisor.update(book,art,offline,access);
         }
         // Full-width sub-navigation bar (y=136)
-        button({24,136,98,34},L"整队推荐",partyToggle,partyView);
-        button({128,136,98,34},L"单怪培养",advisorSingle,!exploring && !partyView && !roleView);
-        button({232,136,98,34},L"主力体检",buildRoles,roleView);
-        button({336,136,104,34},(!exploration.manual && !exploring)?L"进度 · 待设":L"游戏进度",huntSetup,exploring);
-        if(previewG)button({710,136,120,34},L"退出试看配种",huntPreview,true);
-        else text(g,offline?L"离线快照  ·  可在「游戏进度」调整已到地区":L"实时同步  ·  按当前牧场与技能自动计算",474,145,356,13,offline?gold:mint,true);
+        trainer.sync(advisor,book,art,pins,directory);
+        button({24,136,100,34},L"当前最优",partyToggle,partyView || roleView);
+        button({130,136,100,34},L"阶段蓝图",stageToggle,stageView);
+        auto trainTabLabel=trainer.totalReady()?L"刷级·"+std::to_wstring(trainer.totalReady())+L"✓":L"刷级代练";
+        button({236,136,100,34},trainTabLabel,trainToggle,trainingView);
+        button({342,136,100,34},(!exploration.manual && !exploring)?L"进度·待设":L"游戏进度",huntSetup,exploring);
+        button({448,136,100,34},L"单体培养",advisorSingle,!partyView && !roleView && !exploring && !stageView && !trainingView);
+        text(g,std::wstring(L"当前：")+StageGuide::stageNames[StageGuide::detectStage(exploration)],560,145,270,13,offline?gold:mint,true);
         if(!advisor.initialized){
             Profiles::backdrop(g,0xff274863);
             text(g,reserveLoadError?L"保留记录异常，已暂停推荐":L"等待识别存档并同步牧场",480,210,336,17,gold,true);
-            text(g,L"进入游戏原野后会自动同步牧场个体与技能。",480,248,336,14,soft);
+            text(g,L"读档进入游戏后会自动同步牧场个体与技能。",480,248,336,14,soft);
             return;
         }
         // Right card backdrop for all subviews
         pill(g,{462,180,370,378},0xff172233,edgeBlue);
+        if(trainingView){
+            drawTrainingView(g,button);
+            return;
+        }
+        if(stageView){
+            const auto& archs=StageGuide::archetypes();
+            stageArchIdx=std::clamp(stageArchIdx,0,int(archs.size())-1);
+            stageTierIdx=std::clamp(stageTierIdx,0,3);
+            stageSlotIdx=std::clamp(stageSlotIdx,0,3);
+            const auto& arch=archs[stageArchIdx];
+            auto ev=StageGuide::evaluate(stageArchIdx,stageTierIdx,exploration,book,art);
+            int curSt=StageGuide::detectStage(exploration);
+
+            // Left pane: archetype bar + 4-stage bar + 4 slot evolution cards + bottom CTA
+            pill(g,{24,180,418,378},0xff141e2e,edgeBlue);
+            for(size_t i=0;i<archs.size() && i<4;++i)
+                button({38+int(i)*99,190,93,28},archs[i].shortName,stageArch,int(i)==stageArchIdx,Species(i));
+            for(int s=0;s<4;++s){
+                std::wstring lbl=std::wstring(s==curSt?L"★":L"")+StageGuide::stageShort[s];
+                button({38+s*99,224,93,26},lbl,stageTier,s==stageTierIdx,Species(s));
+            }
+            for(int i=0;i<4;++i){
+                const auto& se=ev.slots[i];
+                int y=258+i*62;
+                bool sel=(stageRightMode==1 && stageSlotIdx==i);
+                std::wstring head=std::wstring(se.largeCore?L"[L] ":L"")+se.roleLabel+L" · "+book.name(se.target);
+                button({38,y,390,28},head,stageSlot,sel,Species(i));
+                ARGB stColor=se.state==2?mint:se.state==1?gold:soft;
+                text(g,se.statusText,42,y+29,384,12,stColor);
+                std::wstring skBrief=se.skills[0].targetName+L" · "+se.skills[1].targetName+L" · "+se.skills[2].targetName;
+                text(g,skBrief,42,y+44,384,11,skyBlue);
+            }
+            rule(g,38,506,390);
+            auto listLabel=L"行动清单("+std::to_wstring(ev.doneActions)+L"/"+std::to_wstring(ev.actions.size())+L")";
+            button({38,514,132,34},listLabel,stageRightToggle,stageRightMode==0);
+            button({176,514,140,34},L"整套加愿望单",stageApply,true);
+            button({322,514,106,34},L"去配种路线",trainToRoutes);
+
+            // Right pane: Mode 0 = Dynamic Auto-Checked Action Queue; Mode 1 = Selected Slot 3-Skill Blueprint
+            if(stageRightMode==0){
+                text(g,std::wstring(arch.title)+L" · "+StageGuide::stageShort[stageTierIdx],478,190,340,16,white,true);
+                pill(g,{476,214,342,40},0xff1e2c40,gold);
+                text(g,L"本阶段技能凹点方向",486,218,160,11,gold,true);
+                text(g,arch.stageFocus[stageTierIdx],486,234,324,12,white);
+
+                text(g,L"实时牧场行动清单  ·  已完成 "+std::to_wstring(ev.doneActions)+L" / "+std::to_wstring(ev.actions.size())+
+                       L"  （怪 "+std::to_wstring(ev.readySlots)+L"/4 · 技 "+std::to_wstring(ev.readySkills)+L"/"+std::to_wstring(ev.totalSkills)+L"）",
+                     478,262,340,12,ev.backupSafe?mint:gold,true);
+
+                int y=284;
+                for(size_t i=0;i<ev.actions.size() && i<5;++i){
+                    const auto& a=ev.actions[i];
+                    bool hasBtn=!a.ctaLabel.empty();
+                    text(g,a.title,478,y,hasBtn?246:340,13,a.done?mint:white,true);
+                    text(g,a.detail,478,y+19,hasBtn?246:340,11,a.done?soft:skyBlue);
+                    if(hasBtn)button({732,y+2,86,28},a.ctaLabel,stageAction,!a.done,Species(i));
+                    if(i+1<ev.actions.size() && i+1<5)rule(g,478,y+40,340,0xff243348);
+                    y+=44;
+                }
+                text(g,L"点击左侧任意槽位，可查看 4 阶段演进链与三栏技能 SP 进度。",478,518,340,12,soft);
+            }else{
+                const auto& se=ev.slots[stageSlotIdx];
+                text(g,std::wstring(se.largeCore?L"[L] ":L"")+se.roleLabel+L" · "+book.name(se.target),478,190,264,17,white,true);
+                button({748,188,70,28},L"行动清单",stageRightToggle);
+                text(g,L"演进链："+se.chainText,478,218,340,12,gold,true);
+                text(g,se.statusText,478,238,340,12,se.state==2?mint:se.state==1?gold:soft);
+                if(!se.acquireHint.empty())text(g,se.acquireHint,478,256,340,12,soft);
+                rule(g,478,278,340);
+                text(g,L"三栏技能资产与实时 SP 进度（前期先点核心栏）",478,286,340,12,skyBlue,true);
+                for(int k=0;k<3;++k){
+                    const auto& sk=se.skills[k];
+                    int y=310+k*60;
+                    bool canTrain=(sk.state==1 && sk.carrierUid!=0);
+                    text(g,std::wstring(sk.slotKind)+L" · "+sk.targetName,478,y,canTrain?246:340,14,sk.state==3?mint:white,true);
+                    text(g,sk.summary,478,y+22,canTrain?246:340,12,sk.state==3?mint:sk.state==2?gold:skyBlue);
+                    if(canTrain)button({730,y+4,88,28},L"送去代练",stageTrainSkill,true,Species(k));
+                    if(k<2)rule(g,478,y+48,340,0xff243348);
+                }
+                button({478,508,112,34},L"查图鉴/配方",stageMemberDex,false,se.target);
+                button({598,508,128,34},L"追踪此槽位",stageApplySlot,true);
+                button({734,508,84,34},L"去路线",trainToRoutes);
+            }
+            return;
+        }
         if(exploring){
             auto& e=exploration;
             // Left pane: progress toggles & 6 region bulk switches
@@ -1330,19 +1915,19 @@ struct Controls : JournalPage {
             return;
         }
         if(partyView){
+            if(!advisor.access.breeding)squad.budget=0;
             squad.sync(advisor,book,art);
             const auto& team=squad.plan();
             if(!team.members.empty() && (squad.row<0 || squad.row>=int(team.members.size())))squad.row=0;
             // Left pane: controls + 8-slot roster + bottom actions
             pill(g,{24,180,418,378},0xff141e2e,edgeBlue);
             if(!squad.viewing){
-                static constexpr const wchar_t* cost[]={L"不配",L"1次配",L"2次配"};
                 for(int i=0;i<3;++i){
-                    button({38+58*i,192,54,30},PartyPlanner::scenes[i],partyScene,squad.scene==i,Species(i));
-                    if(advisor.access.breeding || i==0)
-                        button({236+64*i,192,60,30},cost[i],partyCost,!advisor.access.breeding || squad.budget==i,Species(i));
+                    button({38+64*i,192,58,30},PartyPlanner::scenes[i],partyScene,squad.scene==i,Species(i));
                 }
-                if(!advisor.access.breeding)button({300,192,126,30},L"试看配种",huntPreview);
+                button({236,192,92,30},L"主力体检",buildRoles,false);
+                button({334,192,94,30},!advisor.access.breeding?L"配种未解锁":squad.budget?L"配种≤"+std::to_wstring(squad.budget):std::wstring(L"零配种"),
+                       advisor.access.breeding?partyCost:huntSetup,squad.budget>0,Species((squad.budget+1)%3));
             }else{
                 text(g,std::wstring(PartyPlanner::scenes[team.scene])+L" · 已采用方案",40,197,220,16,mint,true);
                 button({296,192,130,30},L"看新推荐",partySaved);
@@ -1366,10 +1951,9 @@ struct Controls : JournalPage {
             if(added)summary+=L"补齐："+PartyPlanner::names(added);
             if(lost)summary+=(summary.empty()?L"":L" · ")+std::wstring(L"暂缺：")+PartyPlanner::names(lost);
             if(summary.empty())summary=L"主力核心职责已齐全";
-            int totalCatch=team.catches.empty()?0:std::accumulate(team.catches.begin(),team.catches.end(),0,[](int sum,auto& kv){return sum+kv.second;});
-            text(g,summary+L"  （配 "+std::to_wstring(team.steps)+L" · 抓 "+std::to_wstring(totalCatch)+L"）",38,470,390,12,skyBlue,true);
-            button({230,492,94,28},totalCatch?L"去哪抓("+std::to_wstring(totalCatch)+L")":L"去哪抓",huntList,showHunt || totalCatch>0);
-            if(!squad.viewing)button({328,492,98,28},squad.withCatch?L"允许去抓":L"仅用现有",huntParty,squad.withCatch);
+            text(g,summary+L" · 配种 "+std::to_wstring(team.steps)+L" 次",38,470,390,12,skyBlue,true);
+            button({230,492,94,28},L"去哪抓",huntList,showHunt);
+            if(!squad.viewing)button({328,492,98,28},squad.withCatch?L"含补抓":L"仅牧场",huntParty,squad.withCatch);
             else button({328,492,98,28},L"撤销采用",partyUndo);
             button({230,524,94,28},squad.checklist?L"看职责":L"看怎么练",partySteps,squad.checklist);
             if(squad.viewing){
@@ -1378,7 +1962,7 @@ struct Controls : JournalPage {
                 if(previewG)button({38,492,184,56},L"退出试看配种",huntPreview);
                 else if(team.estimated)button({38,492,184,56},L"先选已到地区",huntSetup,true);
                 else if(team.full())button({38,492,184,56},L"采用此阵容",partyAdopt,true);
-                else text(g,L"可用怪不足，先去抓怪或放宽条件",38,510,186,13,gold);
+                else text(g,L"可用怪不足，试试补抓",38,510,186,13,gold);
                 if(squad.adopted)button({328,524,98,28},L"回已采用",partySaved);
             }
             // Right pane: either hunt list or selected member details (no page jump!)
@@ -1397,7 +1981,7 @@ struct Controls : JournalPage {
                     text(g,use,478,y+46,340,13,soft);
                     y+=80;
                 }
-                if(team.catches.empty())text(g,squad.withCatch?L"当前进度下没有更好的补抓方案，请检查地区与上限。":L"这套阵容无需去抓新怪。打开「允许去抓」可看抓怪方案。",478,242,340,14,soft);
+                if(team.catches.empty())text(g,squad.withCatch?L"当前进度下没有更好的补抓方案，请检查地区与上限。":L"这套阵容无需去抓新怪。点击「仅牧场」可看补抓方案。",478,242,340,14,soft);
                 button({478,510,130,32},L"看队员详情",huntList);
             }else if(squad.row>=0 && squad.row<int(team.members.size())){
                 const auto& b=team.members[squad.row];
@@ -1408,7 +1992,7 @@ struct Controls : JournalPage {
                      alt.empty()?L"队外暂无同体型替代":L"同定位可换："+alt,478,220,340,13,gold);
                 drawMember(g,button,&b,true,248);
             }else{
-                text(g,L"点击左侧任意队员查看配招与配种步骤",478,260,340,15,soft);
+                text(g,L"暂无可用队员，请检查牧场和游戏进度",478,260,340,15,soft);
             }
             return;
         }
@@ -1434,9 +2018,9 @@ struct Controls : JournalPage {
             text(g,L"1. 标绿「主力已有」表示当前主力已覆盖该职责。",478,238,336,14,mint);
             text(g,L"2. 标金表示牧场里有现成候选，按提示加点或换上阵即可。",478,274,336,14,gold);
             text(g,L"3. 四项各自独立，不可共用同一只怪的剩余 SP。",478,310,336,14,soft);
-            text(g,L"想直接看 8 人完整阵容和配种路线？",478,366,336,14,skyBlue,true);
-            button({478,402,162,36},L"去看整队推荐",partyToggle,true);
-            button({650,402,162,36},L"去看单怪培养",advisorSingle);
+            text(g,L"想看当前进度该做什么毕业队或凹什么技能？",478,366,336,14,skyBlue,true);
+            button({478,402,162,36},L"返回当前最优",partyToggle,true);
+            button({650,402,162,36},L"去看阶段目标",stageToggle);
             return;
         }
         // Single-monster build advisor (left: filters + 3 rich candidate cards; right: full details)
@@ -1796,15 +2380,13 @@ struct Controls : JournalPage {
             static const wchar_t* filters[]={L"全部",L"未收集",L"持有",L"缺料",L"未知"};
             if(tab==routes){
                 bool hasAnyGoal=!pins.counts.empty() || !pins.allWantedSkills().empty();
-                button({24,138,104,34},std::wstring(hasAnyGoal?L"比较·":L"偏好·")+prefs[book.preference]+(preferenceOpen?L"▴":L"▾"),prefer,preferenceOpen);
+                button({24,138,88,34},L"目标 "+std::to_wstring(pins.totalGoals()),goals,false);
+                button({116,138,68,34},L"路线",routes,true);
                 if(hasAnyGoal){
-                    button({132,138,72,34},routeFocusOnly?L"仅当前":L"全路线",toggleRouteFocus,routeFocusOnly);
-                    button({208,138,84,34},L"培养进度",showTraining,trainingOpen);
-                    button({296,138,68,34},treeView?L"看资料":L"合成树",toggleTree,treeView);
-                    button({368,138,70,34},L"愿望单",goals,false);
+                    button({192,138,96,34},routeFocusOnly?L"仅看当前":L"全部步骤",toggleRouteFocus,routeFocusOnly);
+                    button({294,138,144,34},std::wstring(L"策略·")+prefs[book.preference]+(preferenceOpen?L" ▴":L" ▾"),prefer,preferenceOpen);
                 }else{
-                    text(g,L"按库存估算，请核对游戏",136,145,224,13,soft);
-                    button({368,138,70,34},L"愿望单",goals,false);
+                    text(g,L"添加目标后自动规划路线",196,145,238,13,soft);
                 }
             }else if(selected){
                 button({24,138,62,34},L"返回",detail);
@@ -1826,16 +2408,20 @@ struct Controls : JournalPage {
                 if(!rowFocus)rowFocus=ids[page*perPage];
             }
             if(ids.empty()){
-                auto hint=tab==routes?(pins.totalGoals()?L"当前目标暂无路线步骤":L"先选择想培养的怪物或技能"):
+                auto hint=tab==routes?(pins.totalGoals()?L"当前目标暂无路线步骤":L"还没有配种目标"):
                     selected?L"没有已收录的配方，请看右侧获取地点":L"没有符合条件的怪物";
-                text(g,hint,42,267,395,16,soft);
+                text(g,hint,42,258,395,18,tab==routes && !pins.totalGoals()?white:soft,tab==routes && !pins.totalGoals());
                 if(tab==routes){
                     if(!pins.totalGoals()){
-                        button({42,312,120,36},L"去选怪物",browseMonsters);
-                        button({176,312,120,36},L"去选技能",browseSkills);
-                    }else if(routeFocusOnly)button({42,312,130,36},L"查看全部路线",toggleRouteFocus);
+                        text(g,L"先去图鉴挑选想培养的怪物或技能，这里会自动算出缺口与配种顺序。",42,292,390,13,soft);
+                        button({42,340,120,36},L"去选怪物",browseMonsters,true);
+                        button({174,340,120,36},L"去选技能",browseSkills);
+                    }else if(routeFocusOnly)button({42,306,136,36},L"显示全部步骤",toggleRouteFocus);
                 }
             }
+            const Species activeMon=tab==routes?activeRouteMonster():0;
+            const auto wantedSkillsNow=tab==routes?pins.allWantedSkills():std::vector<std::wstring>{};
+            const bool activeIsSkill=tab==routes && routeSkillIdx>=0 && routeSkillIdx<int(wantedSkillsNow.size());
             for(int i=0;i<perPage && page*perPage+i<int(ids.size());++i){
                 int index=page*perPage+i,y=196+66*i;
                 auto id=ids[index];
@@ -1845,9 +2431,11 @@ struct Controls : JournalPage {
                     bool link=book.links.contains(ridx);
                     bool isSkillGoal=book.skillGoalLines.contains(ridx);
                     bool isGoal=line.starts_with(L"目标") || line.starts_with(L"优先") || isSkillGoal;
-                    if(isGoal)pill(g,{23,y-6,420,56},isSkillGoal?0xff183238:0xff1b2b40,isSkillGoal?0xff3c7a78:0xff3b5878);
-                    auto color=isGoal || line.starts_with(L"亲代已齐") || line.starts_with(L"已分配") || line.starts_with(L"亲代传承") || line.starts_with(L"目标已掌握")?mint:
-                        line.starts_with(L"去驯服") || line.starts_with(L"还") || line.starts_with(L"请查看牧场") || line.starts_with(L"推荐亲代") || line.starts_with(L"另找亲代") || line.starts_with(L"待核技能")?gold:white;
+                    bool isActiveGoal=isSkillGoal?(activeIsSkill && wantedSkillsNow[routeSkillIdx]==book.skillGoalLines.at(ridx)):
+                        (isGoal && !activeIsSkill && link && book.links.at(ridx)==activeMon);
+                    if(isGoal)pill(g,{23,y-6,420,56},isSkillGoal?0xff183238:0xff1b2b40,isActiveGoal?gold:(isSkillGoal?0xff3c7a78:0xff3b5878));
+                    auto color=isGoal || line.starts_with(L"可直接配种") || line.starts_with(L"已选个体") || line.starts_with(L"亲代继承") || line.starts_with(L"共同继承") || line.starts_with(L"目标已掌握") || line.starts_with(L"已达标")?mint:
+                        line.starts_with(L"去驯服") || line.starts_with(L"还") || line.starts_with(L"请查看牧场") || line.starts_with(L"去抓来源怪") || line.starts_with(L"另找来源怪") || line.starts_with(L"未确认") || line.starts_with(L"可能持有")?gold:white;
                     auto arrow=line.find(L" → ");
                     if(arrow!=std::wstring::npos){
                         auto step=line.find(L".  ");
@@ -1858,19 +2446,17 @@ struct Controls : JournalPage {
                         text(g,ingredients,26,y+24,412,ingredients.size()>28?12:14,book.tips.contains(ridx)?mint:soft);
                     }else{
                         bool hasBtn=link || isSkillGoal;
-                        size_t split=hasBtn?21:27;
-                        text(g,line.substr(0,split),26,y+3,hasBtn?321:412,14,color,true);
-                        if(book.tips.contains(ridx))text(g,book.tips.at(ridx),26,y+25,hasBtn?321:412,13,book.tips.at(ridx).find(L"可继承")!=std::wstring::npos || book.tips.at(ridx).find(L"配招")!=std::wstring::npos?mint:soft);
-                        else if(line.size()>split)text(g,line.substr(split),26,y+24,hasBtn?321:412,14,color);
+                        int textW=hasBtn?321:412;
+                        text(g,line,26,y+3,textW,14,color,true);
+                        if(book.tips.contains(ridx))text(g,book.tips.at(ridx),26,y+25,textW,13,book.tips.at(ridx).find(L"可继承")!=std::wstring::npos || book.tips.at(ridx).find(L"配招")!=std::wstring::npos?mint:soft);
                     }
                     if(isSkillGoal){
-                        auto wanted=pins.allWantedSkills();
-                        auto it=std::find(wanted.begin(),wanted.end(),book.skillGoalLines.at(ridx));
-                        int si=it!=wanted.end()?int(it-wanted.begin()):0;
-                        button({354,y+4,84,34},L"看技能树",selectRouteSkill,routeSkillIdx==si && treeView,Species(si));
+                        auto it=std::find(wantedSkillsNow.begin(),wantedSkillsNow.end(),book.skillGoalLines.at(ridx));
+                        int si=it!=wantedSkillsNow.end()?int(it-wantedSkillsNow.begin()):0;
+                        button({354,y+4,84,34},L"技能树",selectRouteSkill,activeIsSkill && routeSkillIdx==si && !preferenceOpen && !trainingOpen && treeView,Species(si));
                     }else if(link){
-                        bool hasTip=book.tips.contains(ridx);
-                        button({354,y+4,84,34},hasTip?L"看来源":L"查配方",hasTip?findPlace:inspectRecipe,false,book.links.at(ridx));
+                        if(isGoal)button({354,y+4,84,34},L"换配方",routeTabRecipe,isActiveGoal && routeRecipeOpen && !preferenceOpen && !trainingOpen,book.links.at(ridx));
+                        else button({354,y+4,84,34},L"看地点",findPlace,false,book.links.at(ridx));
                     }
                 }else if(selected){
                     auto& rec=book.entries.at(id).recipes[index];
@@ -1883,9 +2469,9 @@ struct Controls : JournalPage {
                         text(g,status,26,y+23,310,13,soft);
                     }else{
                         text(g,label,26,y,319,14,white,true);
-                        text(g,status,26,y+23,319,13,status.starts_with(L"亲代已齐")?mint:gold);
+                        text(g,status,26,y+23,319,13,status.starts_with(L"材料已齐")?mint:gold);
                     }
-                    button({354,y+(label.size()>21?21:4),84,label.size()>21?28:34},fixed?L"取消固定":L"固定",chooseRecipe,fixed,Species(index));
+                    button({354,y+(label.size()>21?21:4),84,label.size()>21?28:34},fixed?L"已采用":L"采用",chooseRecipe,fixed,Species(index));
                 }else{
                     auto& e=book.entries.at(id);
                     auto st=frozen?frozen->lookup(id):Stock{};
@@ -1961,9 +2547,10 @@ struct Controls : JournalPage {
             }
         }else{
             if(tab==goals){
-                button({24,138,108,34},L"怪物 "+std::to_wstring(pins.counts.size()),goalsSubTab,goalsMode==0,0);
-                button({138,138,108,34},L"技能 "+std::to_wstring(pins.skills.size()),goalsSubTab,goalsMode==1,1);
-                button({330,138,108,34},L"配种路线 →",routes,false);
+                button({24,138,88,34},L"目标 "+std::to_wstring(pins.totalGoals()),goals,true);
+                button({116,138,68,34},L"路线",routes,false);
+                button({258,138,88,34},L"怪物 "+std::to_wstring(pins.counts.size()),goalsSubTab,goalsMode==0,0);
+                button({350,138,88,34},L"技能 "+std::to_wstring(pins.skills.size()),goalsSubTab,goalsMode==1,1);
             }else{
                 if(inRanch()){
                     if(!search)text(g,ranchQuery.empty()?L"搜索牧场名字、技能、地点":ranchQuery,60,146,196,14,soft);
@@ -2084,6 +2671,21 @@ struct Controls : JournalPage {
                 auto link=book.links.lower_bound(size_t(page*perPage));
                 showId=(link==book.links.end()?book.links.begin():link)->second;
             }
+            const bool routeHasGoal=tab==routes && (!pins.counts.empty() || !pins.allWantedSkills().empty());
+            auto drawRouteTabs=[&]{
+                if(!routeHasGoal)return;
+                auto skTargets=pins.allWantedSkills();
+                const bool skMode=routeSkillIdx>=0 && routeSkillIdx<int(skTargets.size());
+                int doneCnt=int(std::count_if(book.training.begin(),book.training.end(),[](const auto& r){return r.complete();}));
+                int totalCnt=int(book.training.size());
+                bool onTree=!preferenceOpen && !trainingOpen && !routeRecipeOpen && treeView;
+                bool onSecond=!preferenceOpen && !trainingOpen && (skMode?!treeView:routeRecipeOpen);
+                button({478,92,76,28},skMode?L"技能树":L"配种树",routeTabTree,onTree);
+                button({558,92,80,28},skMode?L"技能详情":L"换配方",routeTabRecipe,onSecond);
+                button({642,92,86,28},L"方案对比",prefer,preferenceOpen);
+                std::wstring progLabel=totalCnt?L"进度 "+std::to_wstring(doneCnt)+L"/"+std::to_wstring(totalCnt):L"培养进度";
+                button({732,92,86,28},progLabel,showTraining,trainingOpen);
+            };
             if(profileOpen)profilePanel();
             else if(quickOpen){
                 Profiles::backdrop(g,0xff265359);
@@ -2096,38 +2698,45 @@ struct Controls : JournalPage {
             else if(preferenceOpen){
                 Profiles::backdrop(g,0xff274863);
                 const bool compare=!pins.counts.empty() || !pins.allWantedSkills().empty();
-                text(g,compare?L"比较配种方案":L"路线偏好",480,98,320,21,white,true);
-                text(g,compare?L"全部目标  ·  保留固定配方  ·  点选应用":L"选好目标后，这里会显示各方案的材料缺口。",480,139,334,13,soft);
-                const wchar_t* notes[]={L"兼顾配种步骤和招募数量",L"尽量减少中间配种步骤",
-                    L"尽量利用现有库存和配方",L"有原野地点时优先直接驯服"};
+                if(routeHasGoal){
+                    drawRouteTabs();
+                    text(g,L"全部目标  ·  保留已采用配方  ·  点选立即应用",480,136,336,13,soft);
+                }else{
+                    text(g,compare?L"方案对比":L"配种策略",480,98,320,21,white,true);
+                    text(g,compare?L"全部目标  ·  保留已采用配方  ·  点选立即应用":L"选好目标后，这里会对比各策略的材料缺口。",480,139,334,13,soft);
+                }
+                const wchar_t* notes[]={L"兼顾配种步数与抓怪数量",L"尽量减少中间配种步数",
+                    L"尽量用牧场现有库存",L"野外能抓的怪优先直接抓"};
+                const wchar_t* shortNotes[]={L"均衡省步数",L"少走中间配种",L"优先用库存",L"能抓就不配"};
                 for(int i=0;i<4;++i){
                     int y=194+i*68;
                     bool selectedMode=book.preference==i;
                     button({480,y,104,38},prefs[i],setPreference+i,selectedMode);
                     if(compare){
                         const auto& estimate=estimates[i];
-                        text(g,estimate.summary(),596,y-2,226,13,selectedMode?mint:white,true);
-                        auto hint=estimate.check?L"待核 "+std::to_wstring(estimate.check)+L"  ·  ":std::wstring{};
-                        text(g,hint+estimate.example,596,y+21,224,12,soft);
-                    }else text(g,notes[i],596,y+8,224,14,selectedMode?mint:soft);
+                        text(g,estimate.summary(),594,y-2,228,13,selectedMode?mint:white,true);
+                        std::wstring detail=shortNotes[i];
+                        if(estimate.check)detail+=L" · 未确认 "+std::to_wstring(estimate.check);
+                        else if(!estimate.example.empty())detail+=L" · "+estimate.example;
+                        text(g,detail,594,y+20,228,12,soft);
+                    }else text(g,notes[i],594,y+8,228,14,selectedMode?mint:soft);
                     if(i<3)rule(g,480,y+53,334);
                 }
                 if(compare){
                     auto note=book.plan.limited?L"仅比较前 80 只。技能缺口按全部目标估算。":
-                        pins.counts.empty()?L"只有技能目标，配种偏好不会改变合成条件。":
-                        L"缺怪含同系材料。数量未知的怪物暂按缺少计算。";
+                        pins.counts.empty()?L"只有技能目标，配种策略不会改变技能合成条件。":
+                        L"缺怪含同系材料。未同步库存的怪物暂按缺少计算。";
                     text(g,note,480,465,336,12,gold);
                 }
-                text(g,L"↑ ↓ 选择    ·    Enter 确认    ·    Esc 收起",480,512,336,13,skyBlue);
+                text(g,L"↑ ↓ 选择    ·    Enter 确认    ·    Esc 返回",480,512,336,13,skyBlue);
             }else if(trainingOpen && tab==routes){
                 Profiles::backdrop(g,0xff274863);
+                drawRouteTabs();
                 const auto& rows=book.training;
                 int done=int(std::count_if(rows.begin(),rows.end(),[](const auto& r){return r.complete();}));
-                text(g,L"培养进度",480,98,162,21,white,true);
-                text(g,L"已达标  "+std::to_wstring(done)+L" / "+std::to_wstring(rows.size()),670,103,146,15,mint,true);
-                auto note=book.waitingForSave?L"正在识别存档，暂停确认进度":book.liveRanch?L"牧场同步中  ·  按同一个体的配招确认达标":
-                    book.hasProfile()?L"档案记录  ·  按同一个体的配招确认达标":L"仅有数量记录  ·  选定档案后可核对技能";
-                text(g,note,480,139,336,13,soft);
+                auto note=book.waitingForSave?L"正在识别存档，暂停确认进度":book.liveRanch?L"牧场同步中  ·  已达标 "+std::to_wstring(done)+L"/" +std::to_wstring(rows.size()):
+                    book.hasProfile()?L"档案记录  ·  已达标 "+std::to_wstring(done)+L"/"+std::to_wstring(rows.size())+L"  ·  按同一个体配招确认":L"仅有数量记录  ·  选定档案后可核对技能";
+                text(g,note,480,136,336,13,soft);
                 const int pages=std::max(1,(int(rows.size())+3)/4);
                 trainingPage=std::clamp(trainingPage,0,pages-1);
                 for(int k=0;k<4 && trainingPage*4+k<int(rows.size());++k){
@@ -2136,7 +2745,7 @@ struct Controls : JournalPage {
                     int y=181+81*k;
                     auto color=row.complete()?mint:row.unknown?soft:gold;
                     text(g,row.title,480,y,156,15,white,true);
-                    auto ratio=row.unknown?L"待核":std::to_wstring(row.done)+L" / "+std::to_wstring(row.total);
+                    auto ratio=row.unknown?L"未同步":std::to_wstring(row.done)+L" / "+std::to_wstring(row.total);
                     text(g,ratio,636,y+1,94,14,color,true);
                     text(g,row.detail,480,y+25,328,13,soft);
                     pill(g,{480,y+53,332,5},0xff30445b,0xff30445b);
@@ -2147,7 +2756,40 @@ struct Controls : JournalPage {
                     if(trainingPage>0)button({480,510,86,30},L"上一页",trainingPrev);
                     text(g,std::to_wstring(trainingPage+1)+L" / "+std::to_wstring(pages),623,515,90,13,soft);
                     if(trainingPage+1<pages)button({728,510,86,30},L"下一页",trainingNext);
-                }else text(g,L"按当前库存重新计算，材料齐备后仍需完成配种。",480,517,336,12,skyBlue);
+                }else text(g,L"按当前库存实时估算，材料齐备后仍需在游戏内完成配种。",480,517,336,12,skyBlue);
+            }else if(routeRecipeOpen && routeHasGoal && !isRouteSkillActive() && activeRouteMonster()){
+                Profiles::backdrop(g,0xff274863);
+                drawRouteTabs();
+                Species rt=activeRouteMonster();
+                const auto& entry=book.entries.at(rt);
+                text(g,book.name(rt)+L"  ·  选择配方",480,133,246,15,white,true);
+                button({738,128,80,28},L"看图鉴",jump,false,rt);
+                if(entry.recipes.empty()){
+                    text(g,L"这只怪物没有已收录的配种配方",480,218,334,15,white,true);
+                    text(g,L"请点右上角「看图鉴」查看野外获取地点或特殊途径。",480,250,334,13,soft);
+                }else{
+                    const int rPer=4;
+                    const int rPages=std::max(1,(int(entry.recipes.size())+rPer-1)/rPer);
+                    routeRecipePage=std::clamp(routeRecipePage,0,rPages-1);
+                    for(int k=0;k<rPer && routeRecipePage*rPer+k<int(entry.recipes.size());++k){
+                        int ridx=routeRecipePage*rPer+k;
+                        const auto& rec=entry.recipes[ridx];
+                        const bool fixed=book.chosen.contains(rt) && book.chosen.at(rt)==size_t(ridx);
+                        int y=172+k*82;
+                        pill(g,{478,y,340,70},fixed?0xff1d3548:0xff162233,fixed?gold:0xff30445b);
+                        auto label=book.describe(rec);
+                        auto status=book.availability(rec,frozen.get());
+                        if(!rec.condition.empty())status+=L"  ·  "+rec.condition;
+                        text(g,label,490,y+10,232,label.size()>18?12:14,white,true);
+                        text(g,status,490,y+38,232,12,status.starts_with(L"材料已齐")?mint:status==L"未同步库存"?soft:gold);
+                        button({726,y+18,82,34},fixed?L"已采用":L"采用",chooseRouteRecipe,fixed,Species(ridx));
+                    }
+                    if(rPages>1){
+                        if(routeRecipePage>0)button({480,508,86,30},L"上一页",routeRecipePrev);
+                        text(g,std::to_wstring(routeRecipePage+1)+L" / "+std::to_wstring(rPages),623,513,90,13,soft);
+                        if(routeRecipePage+1<rPages)button({728,508,86,30},L"下一页",routeRecipeNext);
+                    }else text(g,L"未指定时按当前策略自动挑选最优配方。",480,516,336,12,skyBlue);
+                }
             }else if(!replacement.empty()){
                 Profiles::backdrop(g,0xff265359);
                 text(g,L"替换一项技能",480,100,318,21,white,true);
@@ -2284,6 +2926,7 @@ struct Controls : JournalPage {
                 filterFooter();
             }else if(tab==routes && treeView && (!pins.counts.empty() || !pins.allWantedSkills().empty())){
                 Profiles::backdrop(g,0xff274863);
+                drawRouteTabs();
                 std::vector<Species> targets;
                 for(auto& [pid,_]:pins.counts)if(book.entries.contains(pid))targets.push_back(pid);
                 auto skillTargets=pins.allWantedSkills();
@@ -2296,14 +2939,14 @@ struct Controls : JournalPage {
                     else if(!targets.empty())rootId=targets.front();
                 }
                 bool showSkillTree=routeSkillIdx>=0 && routeSkillIdx<int(skillTargets.size());
-                text(g,showSkillTree?L"技能合成树":L"配种树预览",480,96,150,20,white,true);
-                if(showSkillTree && !skillDrillStack.empty())
-                    button({726,93,90,28},L"← 上级",drillSkillBack);
                 struct PillItem { bool isSkill; Species id; int sidx; std::wstring label; };
                 std::vector<PillItem> pills;
                 for(auto pid:targets)pills.push_back({false,pid,-1,book.name(pid)});
                 for(int k=0;k<int(skillTargets.size());++k)pills.push_back({true,0,k,skillTargets[k]});
-                if(pills.size()>1){
+                if(showSkillTree && !skillDrillStack.empty()){
+                    button({478,128,88,28},L"← 返回上级",drillSkillBack);
+                    text(g,L"下钻查看："+skillDrillStack.back(),576,133,240,13,gold,true);
+                }else if(pills.size()>1){
                     int maxShow=3;
                     int maxOff=std::max(0,int(pills.size())-maxShow);
                     routePillOffset=std::clamp(routePillOffset,0,maxOff);
@@ -2321,7 +2964,7 @@ struct Controls : JournalPage {
                         button({x0+i*bw,128,bw-4,28},p.label,p.isSkill?selectRouteSkill:selectRouteTarget,on,p.isSkill?Species(p.sidx):p.id);
                     }
                 }else{
-                    text(g,L"点击任意节点查看配方与获取地点",480,128,320,13,soft);
+                    text(g,L"点击节点查看配方与获取地点",480,132,320,13,soft);
                 }
                 auto connect=[&](int x1,int y1,int x2,int y2){
                     Pen lp{Color(0xff4f6a8a),1.4f};
@@ -2368,9 +3011,9 @@ struct Controls : JournalPage {
                         SolidBrush dot{Color(col)};g.FillEllipse(&dot,nb.x+8,nb.y+nb.h/2-3,6,6);
                         text(g,sname,nb.x+18,nb.y+(nb.h-14)/2-1,nb.w-22,nb.w<95?11:13,white,isRoot);
                         if(!isRoot && supply && owned){
-                            text(g,supply->onTarget?L"目标已掌握":L"已分配",nb.x+4,nb.y+nb.h+3,nb.w-4,11,mint);
+                            text(g,supply->onTarget?L"目标已掌握":L"已选个体",nb.x+4,nb.y+nb.h+3,nb.w-4,11,mint);
                         }else if(!isRoot && supply && supply->pending() && !supply->missing){
-                            text(g,L"待核技能",nb.x+4,nb.y+nb.h+3,nb.w-4,11,gold);
+                            text(g,L"未确认",nb.x+4,nb.y+nb.h+3,nb.w-4,11,gold);
                         }else if(!hasSub && !owner && !isRoot && art.skillCtx.talents.contains(sname)){
                             text(g,art.skillCtx.talents.at(sname).sourceLabel(),nb.x+4,nb.y+nb.h+3,nb.w-4,11,gold);
                         }else if(!hasSub && owner && !isRoot){
@@ -2391,7 +3034,7 @@ struct Controls : JournalPage {
                             std::wstring note=rootSupply->onTarget?L"目标已掌握，保留该技能":L"";
                             if(!rootSupply->picks.empty()){
                                 const auto& pick=rootSupply->picks.front();
-                                note=(pick.uid?L"已分配  ":L"待核技能  ")+book.name(pick.species);
+                                note=(pick.uid?L"已选个体  ":L"未确认  ")+book.name(pick.species);
                                 if(pick.uid)note+=L" #"+std::to_wstring(pick.uid);
                                 if(pick.sp>=0)note+=L"  ·  已投 "+std::to_wstring(pick.sp)+L" SP";
                             }
@@ -2425,12 +3068,12 @@ struct Controls : JournalPage {
                             text(g,n0.kind==SkillNode::requiredPair?L"必须有全体恢复，另一项可选ＨＰ恢复或异常解除":L"任选两项点满即可。上方优先推荐牧场已有的组合。",480,432,334,12,soft);
                     }
                     if(route!=book.skillRoutes.end()){
-                        text(g,L"本目标用料    "+route->second.summary(),480,461,334,13,white,true);
-                        text(g,L"主力和保留个体不作亲代，待核项请查看牧场。",480,487,334,12,soft);
+                        text(g,L"技能素材    "+route->second.summary(),480,461,334,13,white,true);
+                        text(g,L"主力和保留个体不作亲代，未确认项请在牧场核对。",480,487,334,12,soft);
                     }
                     SolidBrush dm{Color(mint)},dg{Color(gold)},ds{Color(skyBlue)};
                     g.FillEllipse(&dm,480,523,7,7);text(g,L"已确认",492,518,86,12,soft);
-                    g.FillEllipse(&dg,586,523,7,7);text(g,L"待核或缺",598,518,74,12,soft);
+                    g.FillEllipse(&dg,586,523,7,7);text(g,L"未确认/缺",598,518,74,12,soft);
                     g.FillEllipse(&ds,680,523,7,7);text(g,L"需先合成",692,518,64,12,soft);
                 }else{
                     auto pickRec=[&](Species id)->const Recipe*{
@@ -2456,7 +3099,7 @@ struct Controls : JournalPage {
                         text(g,label,nb.x+18,nb.y+(nb.h-14)/2-1,nb.w-22,nb.w<95?11:13,white,id==rootId);
                         std::wstring syn=note;
                         if(!root && id && book.planningKeep(id) && !available)
-                            syn=st.owned?L"保护 "+std::to_wstring(book.planningKeep(id))+L" · 另找":L"库存未知";
+                            syn=st.owned?L"已保留 "+std::to_wstring(book.planningKeep(id))+L" · 需另找":L"未同步库存";
                         if(syn.empty() && id && book.synergyNotes.contains(id))syn=L"★ "+book.synergyNotes.at(id);
                         if(!syn.empty())text(g,syn,nb.x+2,nb.y+nb.h+2,nb.w-2,11,col);
                         return available;
@@ -2488,7 +3131,7 @@ struct Controls : JournalPage {
                                     connect(646,202,nb.x+nb.w/2,nb.y);
                                     drawNode(nb,l1[i].label,l1[i].id,l1[i].note);
                                 }
-                                text(g,L"四祖特殊配种：四只祖辈两两组合后再合出目标",480,322,340,13,gold);
+                                text(g,L"四祖特殊配种：四只祖辈任意两两配出过渡怪，再合出目标",480,322,340,13,gold);
                             }else if(!l1.empty()){
                                 int cnt=int(l1.size());
                                 for(int i=0;i<cnt && i<2;++i){
@@ -2610,6 +3253,44 @@ struct Controls : JournalPage {
                     if(y==224)text(g,L"F10 仍可打开手记",485,325,310,16,soft);
                     text(g,L"没有待办时，愿望清单自动隐藏。",480,515,333,14,soft);
                 }
+            }else if(tab==routes && !treeView && isRouteSkillActive()){
+                Profiles::backdrop(g,0xff265359);
+                drawRouteTabs();
+                const auto skTargets=pins.allWantedSkills();
+                const auto& tn=skTargets[routeSkillIdx];
+                if(art.talentInfo.contains(tn)){
+                    const auto& ti=art.talentInfo.at(tn);
+                    const auto& node=art.skillCtx.talents.at(tn);
+                    text(g,tn,480,132,260,18,white,true);
+                    text(g,node.sourceLabel()+(ti.owners.empty()?L"":L"  ·  "+std::to_wstring(ti.owners.size())+L" 种怪物"),480,158,334,12,ti.owners.empty()?gold:mint,true);
+                    art.drawSkillSteps(g,ti,182,0);
+                    rule(g,480,290,334);
+                    text(g,L"获得方法与进化路线",480,298,220,13,gold,true);
+                    std::wstring evo=ti.evo.empty()?L"用下方的怪物作亲代，配种时可让子代继承这项技能。":ti.evo;
+                    text(g,evo,480,320,334,13,ti.evo.empty()?soft:gold);
+                    if(!ti.owners.empty()){
+                        rule(g,480,404,334);
+                        text(g,L"来源怪物（点击查看获取地点）",480,414,240,13,mint,true);
+                        Snapshot empty{};const auto& snap=frozen?*frozen:empty;
+                        auto sorted=book.sortedSkillOwners(ti.owners,snap);
+                        int nshow=std::min(int(sorted.size()),4);
+                        for(int i=0;i<nshow;++i){
+                            Species oid=sorted[i];
+                            bool own=node.kind!=SkillNode::random && book.usable(oid,snap)>0;
+                            button({480+(i%2)*170,444+(i/2)*38,162,32},(own?L"● ":L"")+book.name(oid),findPlace,false,oid);
+                        }
+                    }
+                }
+            }else if(tab==routes && !routeHasGoal){
+                Profiles::backdrop(g,0xff274863);
+                text(g,L"配种规划怎么用？",480,116,320,21,white,true);
+                text(g,L"三步完成目标怪与技能的配种路线：",480,152,326,13,soft);
+                text(g,L"1. 添加目标",480,200,320,15,gold,true);
+                text(g,L"在「图鉴」挑怪物或技能加入愿望单，也可从「配队」一键导入。",480,224,330,13,soft);
+                text(g,L"2. 补齐缺口",480,282,320,15,mint,true);
+                text(g,L"左侧会自动列出还缺的怪、捕获地点与待投入的 SP。",480,306,330,13,soft);
+                text(g,L"3. 按树配种",480,364,320,15,skyBlue,true);
+                text(g,L"材料齐备后按右侧配种树执行，可随时点「换配方」或「方案对比」。",480,388,330,13,soft);
             }else if(!showId && tab==dex){
                 Profiles::backdrop(g);
                 text(g,L"没有匹配的怪物",480,188,325,19,white,true);
@@ -2763,22 +3444,23 @@ struct Controls : JournalPage {
                 }
             }
         }
-        if(ids.size()>perPage){
+        if(!inAdvisor() && ids.size()>perPage){
                 if(page>0)button({24,525,92,30},L"上一页",prev);
                 text(g,std::to_wstring(page+1)+L" / "+std::to_wstring((ids.size()+perPage-1)/perPage),207,530,95,14,soft);
                 if((page+1)*perPage<int(ids.size()))button({345,525,92,30},L"下一页",next);
         }
         SolidBrush line{Color(0xff304157)};g.FillRectangle(&line,24,571,808,1);
-        if(trainingOpen)text(g,L"Esc   收起进度",704,584,131,13,soft);
+        if(trainingOpen)text(g,L"Esc   返回配种树",704,584,131,13,soft);
+        else if(routeRecipeOpen)text(g,L"Esc   返回配种树",704,584,131,13,soft);
         else if(profileOpen || preferenceOpen || !replacement.empty())
-            text(g,profileOpen?L"Esc   收起档案":preferenceOpen?L"Esc   收起比较":L"Esc   取消替换",704,584,131,13,soft);
+            text(g,profileOpen?L"Esc   收起档案":preferenceOpen?L"Esc   返回配种树":L"Esc   取消替换",704,584,131,13,soft);
         else if(sortOpen)
             text(g,L"Esc   收起排序",704,584,131,13,soft);
         else if(filterOpen)
             text(g,L"Esc   收起筛选",704,584,131,13,soft);
         else if((tab==skills || (tab==goals && goalsMode==1)) && previewSkill>=0)
             text(g,skillLocked?L"已锁定   ·   再点当前行解锁":L"点击技能名锁定详情",632,584,211,13,skillLocked?gold:soft);
-        else if((tab==dex || tab==nearby || (tab==goals && goalsMode==0)) && !selected && !ids.empty() &&
+        else if((tab==dex || (tab==nearby && !inAdvisor()) || (tab==goals && goalsMode==0)) && !selected && !ids.empty() &&
                 book.entries.contains(ids[page*perPage]))
             text(g,locked?L"已锁定   ·   再点当前行解锁":L"点击头像或名称锁定资料",632,584,211,13,locked?gold:soft);
         if(tab==settings){
@@ -2818,10 +3500,10 @@ struct Controls : JournalPage {
             saveError?L"写入失败，请检查助手目录权限。":
             showWish?lastWish->message.c_str():
             !replacement.empty()?L"方向键选择要换下的技能   ·   Enter 确认":
-            inAdvisor()?(exploring?L"滚轮翻动右侧子地图  ·  左栏可按大区一键勾选":L"滚轮切换队员或候选  ·  点击右侧「看图鉴」「加愿望单」直达追踪"):
+            inAdvisor()?(exploring?L"滚轮翻动右侧子地图  ·  左栏可按大区一键勾选":partyView?L"滚轮切换队员  ·  点击「仅牧场」可切换补抓  ·  在「游戏进度」设置配种解锁":stageView || trainingView || roleView?L"点击「当前最优」返回阵容":L"滚轮切换候选  ·  点击右侧「看图鉴」「加愿望单」直达追踪"):
             inRanch()?ranchFooter.c_str():
-            tab==routes?L"配种前请确认亲代的等级、加值和血统":
-            selected?(ids.empty()?L"Esc 返回上一级":L"Esc 返回上一级   ·   固定后优先按此配方规划"):
+            tab==routes?L"配种前请确认亲代满 Lv.10，并核对体型与继承技能":
+            selected?(ids.empty()?L"Esc 返回上一级":L"Esc 返回上一级   ·   采用后优先按此配方规划"):
             bindUnit?L"确认后仅保存在当前本地档案   ·   Esc 返回个体页":
             bindMonster?L"选用后自动保存   ·   Esc 返回配招前的页面":
             offline?L"Tab 切栏   ·   方向键选择   ·   Enter 确认   ·   F10 关闭":
@@ -2847,7 +3529,7 @@ struct Controls : JournalPage {
         if(target==openRanchPage)act(showRanch);
         else if(target==openPartyPage){
             if(!inAdvisor())act(showAdvisor);
-            partyView=true;exploring=false;roleView=false;showHunt=false;squad.row=-1;
+            partyView=true;stageView=false;trainingView=false;exploring=false;roleView=false;showHunt=false;squad.row=-1;
         }else act(target);
         SetForegroundWindow(hwnd);
         SetFocus(searchable()?search:hwnd);
@@ -2891,6 +3573,7 @@ struct Controls : JournalPage {
                 else if(c->tab==settings && c->editLabels)c->act(editTags);
                 else if(c->preferenceOpen)c->act(prefer);
                 else if(c->trainingOpen)c->act(showTraining);
+                else if(c->routeRecipeOpen)c->act(routeTabTree);
                 else if(c->sortOpen)c->act(sortMenu);
                 else if(c->filterOpen)c->act(filter);
                 else if(c->tab==routes && c->treeView && c->routeSkillIdx>=0 && !c->skillDrillStack.empty())c->act(drillSkillBack);
@@ -3006,7 +3689,7 @@ struct Controls : JournalPage {
                 c->selectRow(c->page*perPage+(y-187)/66);
                 InvalidateRect(h,nullptr,FALSE);return 0;
             }
-            if(msg==WM_MOUSEMOVE && !c->locked && (c->tab==dex || c->tab==nearby || c->tab==goals) && !c->selected && x>=24 && x<440 && y>=187 && y<517){
+            if(msg==WM_MOUSEMOVE && !c->locked && (c->tab==dex || (c->tab==nearby && !c->inAdvisor()) || c->tab==goals) && !c->selected && x>=24 && x<440 && y>=187 && y<517){
                 int index=c->page*perPage+(y-187)/66;
                 if(index<int(c->ids.size()) && c->previewId!=c->ids[index]){
                     c->cursor=-1;c->previewId=c->ids[index];InvalidateRect(h,nullptr,FALSE);

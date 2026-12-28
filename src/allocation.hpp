@@ -35,7 +35,7 @@ struct SkillRoute {
             pending+=row.pending();
             missing+=row.missing;
         }
-        return L"已确认 "+std::to_wstring(ready)+L"    待核技能 "+std::to_wstring(pending)+L"    还缺 "+std::to_wstring(missing);
+        return L"已确认 "+std::to_wstring(ready)+L"    未确认 "+std::to_wstring(pending)+L"    还缺 "+std::to_wstring(missing);
     }
 };
 
