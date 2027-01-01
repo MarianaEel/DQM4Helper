@@ -83,9 +83,10 @@ public:
                 });
         }
         auto b=panel.box;
-        auto stamp=style+std::to_wstring(panel.total)+panel.clue+L"/"+panel.summary+L"/"+
+        auto stamp=style+panel.title+L"/"+panel.action+L"/"+panel.step+L"/"+
+            std::to_wstring(panel.total)+panel.clue+L"/"+panel.summary+L"/"+
             std::to_wstring(panel.zoom)+L"/"+std::to_wstring(panel.alpha);
-        for(auto& r:panel.rows)stamp+=L"|"+r.name+L":"+r.quantity+(r.ready?L"+":L"-");
+        for(auto& r:panel.rows)stamp+=L"|"+r.name+L":"+r.quantity+(r.ready?L"+":L"-")+std::to_wstring(r.kind);
         bool ok=true;
         if(!b.w)menu.hide();
         else ok=menu.place(batch,position(b.x-2,b.y-2),{0,0,b.w+4,b.h+4},scale*panel.zoom,panel.alpha,stamp,[&](Graphics& g){

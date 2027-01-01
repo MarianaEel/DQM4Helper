@@ -44,6 +44,12 @@ inline constexpr MedalSpot spots[]={
 };
 inline bool medalCandidate(Species id){return id==Book::offset+20 || id==Book::offset+292 || id==Book::offset+304 || id==Book::offset+370;}
 struct Profiles {
+    // stats.tsv lists three shared traits, then three L-only additions.
+    static constexpr int traitLevel[6]={1,20,40,1,1,60};
+    static constexpr int matureLevel=traitLevel[5];
+    static constexpr bool unlocked(int slot,int level){
+        return traitLevel[slot]<=std::max(1,level); // Unknown level guarantees initial traits only.
+    }
     struct Stats {int cap[6]{};std::wstring traits[6];};
     struct Milestone { int sp; std::wstring effect; };
     struct TalentInfo {
@@ -68,6 +74,7 @@ struct Profiles {
     std::vector<Box> stepHits;
     int hoverStep=-1;
     std::map<Species,Stats> profiles;
+    std::map<Species,std::wstring> catalogNumbers;
     std::map<Species,std::wstring> innateSkill;
     std::map<std::wstring,TalentInfo> talentInfo;
     std::vector<std::wstring> talentOrder;
@@ -238,6 +245,13 @@ struct Profiles {
                  std::filesystem::is_regular_file(data.parent_path()/L"src"/L"wiki_icons.py",ec);
         if(canFetch)std::ifstream(data.parent_path()/L"build"/L"wiki.ini")>>online;
 #endif
+        catalogNumbers.clear();
+        std::ifstream locations(data/L"locations.tsv");
+        for(std::string line;std::getline(locations,line);){
+            std::istringstream row(line);
+            Species id;std::string number;
+            if(row>>id>>number)catalogNumbers[id+Book::offset]=wide(number);
+        }
         std::ifstream in(data/L"stats.tsv");
         for(std::string line;std::getline(in,line);){
             std::istringstream row(line);
@@ -323,6 +337,7 @@ struct Profiles {
         for(auto& [name,ti]:talentInfo){
             auto& node=skillCtx.talents[name];
             node.name=name;node.owners=ti.owners;
+            if(!ti.steps.empty())node.maxSp=ti.steps.back().sp;
         }
         // Localized descriptions are for display only. Read the rules independently.
         std::ifstream rules(data/L"skill_sources.tsv");
@@ -368,10 +383,18 @@ struct Profiles {
         }
         refreshCacheCount();
     }
-    bool matches(Species id,const std::wstring& q)const{
-        if(profiles.contains(id)){
-            for(auto& t:profiles.at(id).traits)if(t.find(q)!=std::wstring::npos)return true;
+    bool matchesTrait(Species id,const std::wstring& q,int size,bool exact)const{
+        auto it=profiles.find(id);
+        if(it==profiles.end())return false;
+        // The dex searches both sizes. An S build cannot access L additions.
+        for(int j=0;j<(size==1?3:6);++j){
+            const auto& t=it->second.traits[j];
+            if(exact?t==q:t.find(q)!=std::wstring::npos)return true;
         }
+        return false;
+    }
+    bool matches(Species id,const std::wstring& q,int size=0)const{
+        if(matchesTrait(id,q,size,false))return true;
         if(randomSkills.contains(id))
             for(const auto& skill:randomSkills.at(id))if(skill.find(q)!=std::wstring::npos)return true;
         if(auto sit=innateSkill.find(id);sit!=innateSkill.end()){
@@ -414,7 +437,7 @@ struct Profiles {
         }
         wanted.insert(id);
         pill(g,{x,y,size,size},0xff1b2531,0xff334155);
-        auto label=std::to_wstring(id-Book::offset);
+        auto label=catalogNumbers.contains(id)?catalogNumbers.at(id):std::wstring(L"?");
         int font=size>60?22:12;
         text(g,label,x+(size-int(label.size())*font*3/5)/2-2,y+(size-font)/2-3,size,font,soft,true);
         return false;
@@ -496,8 +519,8 @@ struct Profiles {
                 traitHits.push_back({box,tr});
                 bool hot=!hoveredTrait.empty() && hoveredTrait==tr;
                 if(hot)pill(g,box,0xff2b3d57,col?gold:skyBlue);
-                spark(g,x+6,484+i*25,4,col?gold:skyBlue);
-                text(g,tr,x+16,475+i*25,142,14,hot?(col?gold:white):white,hot);
+                text(g,L"Lv."+std::to_wstring(traitLevel[col*3+i]),x,477+i*25,40,12,col?gold:skyBlue);
+                text(g,tr,x+42,475+i*25,116,14,hot?(col?gold:white):white,hot);
             }
         }
     }
@@ -611,23 +634,24 @@ struct Profiles {
             text(g,L"随机技能",480,462,85,13,skyBlue,true);
             std::wstring line;
             for(const auto& skill:r->second)line+=(line.empty()?L"":L" / ")+skill;
-            text(g,line,558,462,258,13,white,true);
-            text(g,L"同种怪物的随机技能也可能不同。",480,482,334,12,soft);
+            text(g,line,558,462,258,r->second.size()>3?12:13,white,true);
+            text(g,id==WildSkill::metalSlime?L"弱化在枯木，电击在树冰，休息在原木、大木和大树。":
+                 L"同种怪物的随机技能也可能不同。",480,482,334,12,soft);
         }
     }
     void drawTraitTooltip(Graphics& g,const std::wstring& trait) const {
         if(trait.empty())return;
         auto it=traitDesc.find(trait);
         std::wstring desc=it!=traitDesc.end()?it->second:L"暂无详细说明。";
-        Box b{472,366,348,96};
+        Box b{472,344,348,118};
         pill(g,b,0xf6111927,gold);
         spark(g,b.x+16,b.y+18,5,gold);
         text(g,trait,b.x+27,b.y+9,b.w-40,14,gold,true);
         Font f(L"Microsoft YaHei",13.f,FontStyleRegular,UnitPixel);
         SolidBrush brush{Color(white)};
         StringFormat fmt;fmt.SetTrimming(StringTrimmingEllipsisCharacter);
-        g.DrawString(desc.c_str(),-1,&f,RectF(REAL(b.x+14),REAL(b.y+33),REAL(b.w-28),38.f),&fmt,&brush);
-        text(g,L"点击特性反查拥有此特性的全部怪物",b.x+14,b.y+74,b.w-28,11,skyBlue);
+        g.DrawString(desc.c_str(),-1,&f,RectF(REAL(b.x+14),REAL(b.y+33),REAL(b.w-28),60.f),&fmt,&brush);
+        text(g,L"点击特性反查拥有此特性的全部怪物",b.x+14,b.y+96,b.w-28,11,skyBlue);
     }
     void drawSkillTooltip(Graphics& g,const std::wstring& skill) const {
         if(skill.empty())return;

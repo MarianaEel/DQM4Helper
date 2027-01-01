@@ -1,7 +1,101 @@
 #include "../src/controls.hpp"
+#include "curve.hpp"
 #include <cassert>
 #include <iostream>
 using namespace hud;
+#include "metal_hunter.hpp"
+#include "trail_practice.hpp"
+#include "trail_plans.hpp"
+#include "trail_stock.hpp"
+#include "party_points.hpp"
+#include "team_build.hpp"
+#include "team_upgrade.hpp"
+#include "team_home.hpp"
+#include "lineup.hpp"
+#include "field_actions.hpp"
+#include "roster_regression.hpp"
+static void testTrail(){
+    Book b;Snapshot snap{};HuntAccess access;field::Pins pins;SkillContext ctx;
+    for(Species i=1;i<=15;++i){
+        b.entries[i].label=std::to_string(i);
+        if(i<14){Recipe r;r.parents={i+1,15};b.entries[i].recipes.push_back(r);}
+    }
+    access.places={{14,L"north"},{15,L"south"}};
+    Trail route;route.build(b,snap,pins,ctx,access,1);
+    assert(route.nodes.size()==27 && route.nodes[13].depth==13 && route.nodes[13].place==L"north");
+    route.nodes[1].folded=true;
+    assert(route.visible().size()==3);
+    snap.inventory[15]={Record::recruited,1};
+    auto check=[&](){return route.check(b,snap,pins,access,&ctx);};
+    auto state=check();
+    assert(std::count_if(state.begin(),state.end(),[](auto& st){return st.ready;})==1);
+    b.activeSlot=1;
+    route.nodes[13].keep={L"fire"};snap.inventory[14]={Record::recruited,1};
+    Individual u;u.species=14;u.uid=27;u.skills={{L"water",30}};b.units={u};
+    assert(!check()[13].ready);
+    b.units[0].skills={{L"fire",30}};
+    assert(check()[13].ready);
+    route.nodes[12].keep={L"flame"};
+    ctx.talents[L"flame"].inputs={L"fire"};
+    ctx.talents[L"flame"].requiredSp=85;
+    Individual v;v.species=15;v.uid=28;v.level=10;v.skills={{L"fire",25}};
+    b.units.push_back(v);b.units[0].level=8;route.nodes[14].keep={L"fire"};
+    for(int j=15;j<27;++j)route.nodes[j].id=13;
+    state=check();
+    assert(!state[13].action.empty() && !state[12].materials);
+    b.units[0].level=10;
+    state=check();
+    assert(state[13].action.find(L"30 SP")!=std::wstring::npos && !state[12].materials);
+    b.units[1].skills[0].sp=-1;
+    assert(!check()[12].materials);
+    b.units[1].skills[0].sp=55;
+    state=check();
+    assert(state[12].materials && state[13].action.empty() && !route.nextStep(b,state).empty());
+    // Siblings above this branch were deliberately replaced with invalid pairs.
+    assert(state[route.nextIndex(state)].invalid);
+    route.anchor=12;
+    assert(route.nextIndex(state)==12 && state[12].sources.at(L"flame").find(L"fire")!=std::wstring::npos);
+    route.anchor=0;
+    b.entries[13].recipes[0].condition=L"配种后 ≥ +20";
+    state=check();
+    assert(!state[12].materials && state[12].condition==L"配种后 ≥ +20");
+    b.entries[13].recipes[0].condition.clear();
+    access.breeding=false;
+    assert(!check()[12].materials && check()[12].action==L"先确认配种解锁");
+    access.breeding=true;
+    route.nodes[13].keep.clear();route.nodes[14].keep.clear();
+    b.units[1].skills.clear();
+    assert(!check()[12].materials && check()[12].points.at(L"flame").find(L"55 SP")!=std::wstring::npos);
+    b.units[0].skills.clear();
+    assert(!check()[12].materials && check()[12].action==L"核对继承条件");
+    b.units[0].skills={{L"flame",0}};
+    assert(check()[12].materials);
+    b.units[0].reserved=true;assert(!check()[13].ready);
+    b.units[0].reserved=false;b.units[0].party=1;assert(!check()[13].ready);
+    b.units[0].party=3;pins.counts[14]=1;
+    assert(!check()[13].ready);
+    pins.counts.clear();b.parentAllocations[2][14]=1;b.parentIds[{2,14}]={27};
+    assert(!check()[13].ready);
+    snap.inventory[14].owned=2;
+    assert(!check()[13].uid && !check()[12].materials);
+    b.parentAllocations.clear();b.parentIds.clear();
+    b.skillRoutes[L"flame"].sources[L"flame"].picks.push_back({14,2,27,0,1,false});
+    assert(!check()[13].uid);
+    b.skillRoutes.clear();
+    snap.inventory[14].owned=0;
+    assert(check()[13].catchable());
+    access.estimated=true;assert(!check()[13].catchable());access.estimated=false;
+    access.places.erase(14);assert(!check()[13].catchable());
+    access.places[14]=L"west";
+    assert(check()[13].place==L"west" && check()[13].catchable());
+    b.waitingForSave=true;assert(!check()[13].catchable() && !check()[14].ready);b.waitingForSave=false;
+    snap.inventory[2]={Record::recruited,1};
+    assert(check()[13].covered && route.nodes.size()==27);
+    access.places.erase(14);snap.inventory.clear();b.units.clear();
+    Recipe cycle;cycle.parents={1,15};b.entries[14].recipes.push_back(cycle);
+    route.build(b,snap,pins,ctx,access,1);
+    assert(!route.limited && route.nodes.size()<28);
+}
 static void testSkillAllocation(){
     Book book;
     book.activeSlot=1;
@@ -25,6 +119,10 @@ static void testSkillAllocation(){
     field::Pins goals;
     auto refresh=[&]{book.refresh(stock,goals,&ctx);};
     auto source=[&](const wchar_t* key)->const SkillSupply&{return book.skillRoutes.at(key).sources.at(key);};
+    goals.counts={{1,2},{2,1}};
+    goals.toggleMonsterSkill(1,L"火");goals.toggleMonsterSkill(2,L"火");refresh();
+    assert(source(L"火").innate==1 && source(L"火").missing==2);
+    goals={};
     goals.counts={{2,1}};goals.skills={L"火"};
     refresh();
     assert(book.parentAllocations.at(2).at(1)==1 && source(L"火").missing==1);
@@ -41,6 +139,63 @@ static void testSkillAllocation(){
     Individual second=unit;second.uid=11;second.skills={{L"火",80}};
     book.units={unit,second};goals={};goals.skills={L"火",L"水"};refresh();
     assert(source(L"火").picks.front().uid==11 && source(L"水").picks.front().uid==10);
+    {
+        auto pairBook=book;
+        pairBook.entries[2].recipes[0].parents={1,1};
+        field::Pins pairGoals;pairGoals.counts[2]=1;
+        pairGoals.toggleMonsterSkill(2,L"火");
+        pairBook.refresh(stock,pairGoals,&ctx);
+        const auto& ids=pairBook.parentIds.at({2,1});
+        assert(ids.size()==2 && ids.front()==11 && ids.back()==10);
+        const auto& step=pairBook.plan.actions.back();
+        assert(pairBook.transfers(step,0).front().uid==11 && pairBook.transfers(step,1).empty());
+        Recipe outer;outer.parents={2,4};
+        pairBook.entries[3].recipes={outer};
+        pairGoals={};pairGoals.counts[3]=1;pairGoals.toggleMonsterSkill(3,L"火");
+        auto twoGen=stock;twoGen.inventory[4]={Record::recruited,1};
+        pairBook.refresh(twoGen,pairGoals,&ctx);
+        const auto& last=pairBook.plan.actions.back();
+        assert(last.branch[0]>=0 && pairBook.transfers(last,0).front().uid==11);
+        assert(pairBook.transfers(last,1).empty());
+        {
+            // Replay both generations against a fixed tree, without regenerating the plan.
+            auto live=pairBook;auto snapshot=twoGen;
+            for(auto& u:live.units)u.level=10;
+            Individual mate;mate.uid=12;mate.species=4;mate.level=10;live.units.push_back(mate);
+            HuntAccess allowed;Trail fixed;
+            fixed.build(live,snapshot,pairGoals,ctx,allowed,3);
+            auto sync=[&](){
+                live.dirty=true;live.refresh(snapshot,pairGoals,&ctx);
+                return fixed.check(live,snapshot,pairGoals,allowed,&ctx);
+            };
+            auto state=sync();
+            assert(state.size()==5 && !state[0].materials && state[1].materials);
+            assert(state[2].uid==11 && state[3].uid==10 && state[4].uid==12);
+            Individual child;child.uid=13;child.species=2;child.level=1;
+            live.units={child,mate};snapshot.inventory[1].owned=0;snapshot.inventory[2].owned=1;
+            state=sync();
+            assert(state[1].checkSkills && !state[0].materials && !state[2].covered);
+            live.units[0].skills={{L"火",30}};state=sync();
+            assert(state[2].covered && state[3].covered && !state[0].materials && state[1].action==L"练至 Lv.10");
+            live.units[0].level=10;state=sync();
+            assert(state[0].materials && state[1].uid==13 && state[4].uid==12);
+            snapshot.inventory[2].owned=0;snapshot.inventory[4].owned=0;snapshot.inventory[3].owned=1;
+            child.species=3;child.uid=14;live.units={child};state=sync();
+            assert(!state[0].ready && state[0].checkSkills);
+            live.units[0].skills={{L"火",10}};state=sync();
+            assert(state[0].ready && state[0].uid==14 && live.training.front().complete());
+            assert(std::all_of(state.begin()+1,state.end(),[](auto& row){return row.covered;}));
+            auto doubles=pairGoals;doubles.counts[3]=2;snapshot.inventory[3].owned=2;
+            child.uid=15;live.units.push_back(child);
+            assert(!fixed.check(live,snapshot,doubles,allowed,&ctx)[0].ready);
+            live.units.back().skills={{L"火",0}};
+            assert(fixed.check(live,snapshot,doubles,allowed,&ctx)[0].ready);
+        }
+        pairBook.entries[3].recipes.front().parents={4,4};
+        twoGen.inventory[4].owned=2;pairBook.dirty=true;pairBook.refresh(twoGen,pairGoals,&ctx);
+        assert(!pairBook.goalRoutes.at(3).at(L"火").sources.at(L"火").picks.front().parent);
+        for(int i=0;i<2;++i)assert(pairBook.transfers(pairBook.plan.actions.back(),i).empty());
+    }
     stock.inventory[1].owned=1;book.units={unit};refresh();
     assert(source(L"火").confirmed()==1 && source(L"水").missing==1);
     book.reserves[1]=1;book.dirty=true;refresh();
@@ -236,6 +391,124 @@ static void testRanchAdvice(){
     b.waitingForSave=false;b.autoSaveHash=0;
     assert(!ranchAdvice(b,c.art)[1].unit);
 }
+static void testBuildFit(){
+    Book book;Profiles art;
+    assert(book.load("data"));art.load("data");book.activeSlot=1;
+    HuntAccess hunt;hunt.breeding=false;
+    BuildAdvisor advisor;
+    Individual u;u.uid=1;u.synced=true;u.size=1;u.party=3;u.level=10;u.unspentSp=30;
+    for(auto id:{10263,10026})for(auto tree:{L"智力提升１",L"攻击力提升１"}){
+        u.species=id;u.skills={{L"气息",10},{tree,0}};
+        book.units={u};advisor.update(book,art,true,hunt);
+        auto b=advisor.current();
+        assert(b && art.abilities.at(b->moves.front().move).kind==L"吐息");
+        // The MP/HP side nodes must not smuggle the entire wrong stat tree into a wish.
+        for(const auto& m:b->moves)assert(m.tree!=tree);
+    }
+    assert(PartyPlanner::treeMask(art,L"暗之精髓",10)==(4|16|32));
+    assert(PartyPlanner::treeMask(art,L"火之精髓",10)==(4|2));
+    for(auto debuff:{L"鲁卡南",L"鲁卡尼"}){
+        const auto& a=art.abilities.at(debuff);
+        assert(!a.tags.contains(L"攻击") && a.tags.contains(L"降防"));
+        assert(!StageGuide::fitsRole(1,a) && !StageGuide::fitsRole(2,a));
+        assert(rateMove(art.profiles.at(10004),a,{10,debuff},{L"暗之精髓",10},false).role==4);
+    }
+    assert(StageGuide::fitsRole(2,art.abilities.at(L"裂盔斩")));
+    assert(MoveFit::scaling(art.abilities.at(L"黑暗打击"))==MoveFit::Stat::neutral);
+    assert(MoveFit::scaling(art.abilities.at(L"蝶翼乱舞"))==MoveFit::Stat::agility);
+    assert(MoveFit::scaling(art.abilities.at(L"玛达恩乔"))==MoveFit::Stat::mp);
+    auto mpStats=art.profiles.at(10004);
+    auto spellScore=[&](){return rateMove(mpStats,art.abilities.at(L"玛达恩乔"),
+                                            {50,L"玛达恩乔"},{L"光之心",50},false).value;};
+    int mpScore=spellScore();
+    mpStats.cap[5]+=900;assert(spellScore()==mpScore);
+    mpStats.cap[1]+=900;assert(spellScore()>mpScore);
+    assert(MoveFit::scaling(art.abilities.at(L"冰封之刃"))==MoveFit::Stat::attack);
+    assert(MoveFit::scaling(art.abilities.at(L"贝霍玛拉"))==MoveFit::Stat::wisdom);
+    assert(rateMove(art.profiles.at(10460),art.abilities.at(L"暗黑斩"),{60,L"暗黑斩"},
+                   {L"暗之精髓",60},false).trait==L"黑暗秘诀");
+
+    auto slot=StageGuide::archetypes()[0].slots[1];
+    auto checked=[&](){return StageGuide::loadout(slot,0,art);};
+    slot.coreSkill[0]=L"火之精髓";slot.statSkill[0]=L"智力提升２";
+    slot.primaryMove[0]=L"美拉米"; // A single-target spell cannot justify wisdom for clearing.
+    auto old=checked();
+    assert(old.adjusted && old.skills[0]==L"气息" && old.skills[1]==L"敏捷提升２");
+    assert(old.move==L"火之气息" && old.sp==3);
+    auto warning=MoveFit::groupHint(art,{L"火之精髓",L"智力提升２",L"ＭＰ提升２"});
+    assert(warning.find(L"美拉米")!=std::wstring::npos && warning.find(L"群攻")!=std::wstring::npos);
+    assert(MoveFit::groupHint(art,{L"气息",L"攻击力提升３"}).find(L"火之气息")!=std::wstring::npos);
+    assert(MoveFit::groupHint(art,{L"冰结之精髓",L"智力提升２"}).empty());
+    assert(MoveFit::groupHint(art,{L"全体恢复",L"智力提升２"}).empty());
+    assert(MoveFit::groupHint(art,old.wish()).empty());
+    auto status=[&](){return StageGuide::trackSkillAsset(L"气息",L"核心",book,art,10263,3);};
+    assert(book.units.front().species==10026 && status().carrierUid==0);
+    assert(status().summary.find(L"目标固有")!=std::wstring::npos);
+    u.uid=2;u.species=10263;u.skills={{L"气息",1}};
+    book.units.push_back(u);
+    assert(status().carrierUid==2 && status().summary.find(L"还需投入 2 SP")!=std::wstring::npos);
+    book.units.back().skills[0].sp=-1;
+    assert(status().summary.find(L"待确认")!=std::wstring::npos);
+    book.units.back().skills[0].sp=3;
+    assert(status().summary.find(L"已学会")!=std::wstring::npos);
+    for(int size:{1,2}){
+        u.size=size;
+        u.skills={{L"火之精髓",10},{L"智力提升２",0},{size==1?L"ＭＰ提升２":L"ＨＰ提升２",0}};
+        book.units={u};advisor.update(book,art,true,hunt);
+        const auto* b=advisor.current();
+        assert(b && b->moves.front().move==L"火焰气息");
+        assert((b->moves.front().trait==L"火之破防大")==(size==2));
+        for(const auto& m:b->moves)assert(m.tree!=L"智力提升２");
+        assert(!advisor.partyPool.empty());
+        for(const auto& member:advisor.partyPool)
+            for(const auto& m:member.moves)assert(m.tree!=L"智力提升２");
+        assert(book.units.front().skills==u.skills);
+    }
+    u.size=1;
+    slot.primaryMove[0]=L"火焰气息"; // Even a valid mixed tree should filter its stat and utility.
+    slot.utilSkill[0]=L"攻击力提升２";
+    auto mixed=checked();
+    assert(mixed.adjusted && mixed.skills[0]==L"火之精髓" && mixed.sp==10);
+    assert(mixed.skills[1]==L"敏捷提升２" && mixed.skills[2]==L"ＨＰ提升２");
+    slot.roleKinds[0]=2;slot.primaryMove[0]=L"美拉米";slot.utilSkill[0]=L"ＭＰ提升２";
+    assert(!checked().adjusted && checked().skills[1]==L"智力提升２");
+    slot.roleKinds[0]=1;slot.primaryMove[0]=L"灼热斩";slot.statSkill[0]=L"攻击力提升２";
+    assert(!checked().adjusted && checked().sp==60);
+
+    // Direct advice and the party search share a recommendation, including its secondary trees.
+    std::set<std::wstring> kinds;
+    auto exercise=[&](Species id,const std::wstring& core){
+        u.species=id;u.skills={{core,200},{L"智力提升１",0},{L"攻击力提升１",0}};
+        book.units={u};advisor.update(book,art,true,hunt);
+        auto inspect=[&](const RanchBuild& b){
+            const auto& primary=art.abilities.at(b.moves.front().move);
+            kinds.insert(primary.kind);
+            for(const auto& m:b.moves){
+                if(primary.kind==L"吐息" || primary.description.find(L"等级越高")!=std::wstring::npos ||
+                   primary.description.find(L"MP 越多")!=std::wstring::npos ||
+                   primary.description.find(L"敏捷越高")!=std::wstring::npos){
+                    assert(!m.tree.starts_with(L"攻击力提升") && !m.tree.starts_with(L"智力提升"));
+                    assert(!m.move.starts_with(L"攻击力+") && !m.move.starts_with(L"智力+"));
+                }
+                if(primary.kind==L"咒文")assert(!m.tree.starts_with(L"攻击力提升"));
+                if(primary.kind==L"斩击" || primary.kind==L"打击")assert(!m.tree.starts_with(L"智力提升"));
+            }
+        };
+        if(auto b=advisor.current())inspect(*b);
+        for(const auto& b:advisor.partyPool)inspect(b);
+    };
+    for(const auto& [id,tree]:art.innateSkill)exercise(id,tree);
+    for(const auto& [name,tree]:art.talentInfo)exercise(10263,name);
+    assert(kinds.contains(L"吐息") && kinds.contains(L"斩击") && kinds.contains(L"咒文"));
+    auto includes=[&](const wchar_t* tree){
+        const auto* b=advisor.current();
+        return b && std::any_of(b->moves.begin(),b->moves.end(),[&](const auto& m){return m.tree==tree;});
+    };
+    exercise(10004,L"暗之心");assert(includes(L"智力提升１"));
+    exercise(10012,L"全体恢复");assert(includes(L"智力提升１"));
+    exercise(10132,L"剑术");assert(includes(L"攻击力提升１"));
+    std::cout<<art.innateSkill.size()<<" innate builds and "<<art.talentInfo.size()<<" talent trees checked for stat fit\n";
+}
 static void testShortBuilds(){
     Book book;Profiles art;
     assert(book.load("data"));art.load("data");
@@ -328,7 +601,9 @@ static void testParties(){
     add(10003,2,3,L"史莱姆源力",3);
     for(int i=0;i<3;++i)add(10027,1,3,L"妖精",0);
     add(10027,0,3,L"妖精",0);
-    sync();check();assert(!p.plan().full());p.adopt();assert(!p.adopted);
+    sync();check();assert(!p.plan().full() && p.plan().canAdopt());
+    p.adopt();assert(p.adopted && p.plan().slots[0]==4 && p.plan().slots[1]==3);
+    p.undo();assert(!p.adopted);
     add(10027,1,3,L"妖精",0);
     sync();check();assert(p.plan().full() && p.plan().members.size()==6);
     assert(PartyPlanner::treeMask(a,L"妖精",10)==3);
@@ -353,6 +628,55 @@ static void testParties(){
     p.adopt();++b.autoSaveHash;sync();assert(!p.adopted);
     b.waitingForSave=true;sync();assert(p.plan().members.empty());
 }
+static void testRegionalWildSkills(){
+    Book book;Profiles art;
+    assert(book.load("data"));art.load("data");book.activeSlot=1;
+    constexpr Species metal=10063;
+    const auto& ctx=art.skillCtx;
+    assert(art.innateSkill.at(metal)==L"火之心" && art.randomSkills.at(metal).size()==4);
+    assert(!Trail::randomSource(ctx,10045,L"智力提升１")); // A starter isn't a wild encounter.
+    size_t total=0;
+    for(const auto& [id,keys]:art.randomSkills){
+        assert(std::set<std::wstring>(keys.begin(),keys.end()).size()==keys.size());
+        for(const auto& key:keys)assert(Trail::randomSource(ctx,id,key));
+        total+=keys.size();
+    }
+    assert(total==419);
+    Exploration e;e.catalog(book);e.manual=true;
+    e.open={L"枯木地区 · 枯木平原",L"原木地区 · 盛夏海岸"};
+    auto open=e.access(true);
+    assert(open.placeFor(metal,{L"弱化防护"}).empty());
+    assert(open.placeFor(metal,{L"休息防护"}).starts_with(L"原木地区"));
+    assert(open.placeFor(metal,{L"电击防护"}).empty());
+    assert(!open.placeFor(metal,{L"ＨＰ提升１"}).empty());
+    Snapshot stock{};stock.inventory[metal]={Record::recruited,0};field::Pins pins;
+    Trail route;auto& leaf=route.nodes.emplace_back();leaf.id=metal;leaf.end=1;
+    leaf.note=L"手动试抓";leaf.keep={L"弱化防护"};
+    auto check=[&]{return route.check(book,stock,pins,open,&ctx);};
+    auto before=check();assert(!before[0].catchable() && !before[0].tryWild);
+    e.logCleared=true;e.open.insert(L"树冰地区 · 僵冷雪原");open=e.access(true);
+    auto after=check();
+    assert(after[0].tryWild && after[0].catchable() && !after[0].ready && after[0].place.starts_with(L"枯木地区"));
+    TrailHud hud;stock.visible={{metal,"",.5f,.5f}};
+    hud.refresh(book,art,route,stock,pins,open,1);
+    assert(hud.panel(book,art,route,stock,6).clue==after[0].place);
+    InheritanceMenu choices(route,book,art,after,0,&open);
+    assert(choices.includes(L"弱化防护") && choices.includes(L"电击防护") && choices.includes(L"休息防护"));
+    leaf.keep={L"ＨＰ提升１"};
+    hud.refresh(book,art,route,stock,pins,open,2);
+    assert(hud.panel(book,art,route,stock,6).action==L"先抓附近的材料");
+    leaf.keep={L"火之心",L"电击防护"};
+    assert(check()[0].tryWild && check()[0].place.starts_with(L"树冰地区"));
+    leaf.keep={L"休息防护",L"弱化防护"};
+    assert(!check()[0].tryWild);
+    leaf.keep={L"弱化防护"};e.logCleared=false;open=e.access(true);
+    assert(open.placeFor(metal,leaf.keep).empty());
+    Individual u;u.uid=1;u.species=metal;u.synced=true;u.party=3;u.level=18;
+    u.skills={{L"火之心",0},{L"电击防护",0}};book.units={u};stock.inventory[metal].owned=1;
+    assert(!check()[0].ready && !check()[0].tryWild);
+    book.units[0].skills[1].name=L"弱化防护";
+    assert(check()[0].ready && check()[0].uid==1 && !check()[0].tryWild);
+}
 static void testHunting(){
     Book book;Profiles art;BuildAdvisor builds;PartyPlanner party;
     assert(book.load("data"));art.load("data");book.activeSlot=1;
@@ -362,9 +686,22 @@ static void testHunting(){
     assert(e.access().places.empty() && !e.breeding);
     e.manual=true;e.open={L"枯木地区 · 干巴荒野",L"枯木地区 · 枯木平原"};
     auto allowed=e.access();
+    auto flexible=e.access(true);
+    assert(flexible.places.contains(10004) && flexible.places.at(10004).ends_with(L"夜晚"));
+    assert(flexible.places.contains(10069) && flexible.places.at(10069).ends_with(L"白天"));
+    using H=HuntAccess::Hint;
+    auto hints=e.access(true).hints;
+    assert(hints.at(10003).state==H::open && hints.at(10063).state==H::story);
+    assert(hints.at(10004).state==H::limited && hints.at(10129).state==H::zone);
+    assert(hints.at(10262).state==H::limited && hints.at(10262).condition==L"仅限草丛");
+    e.manual=false;
+    assert(e.access(true).hints.at(10003).state==H::unconfirmed);
+    e.manual=true;
+    e.limit=0;assert(e.access().places.empty() && e.access(true).places==flexible.places);e.limit=2;
     assert(allowed.places.contains(10054) && allowed.places.at(10262).ends_with(L"仅限草丛"));
     for(Species no:{10069u,10004u,10063u,10099u,10012u,10203u})assert(!allowed.places.contains(no));
     e.time=1;assert(e.access().places.contains(10069) && !e.access().places.contains(10004));
+    assert(e.access(true).hints.at(10004).state==H::timeWindow && !e.access(true).places.contains(10004));
     e.time=2;assert(!e.access().places.contains(10069) && e.access().places.contains(10004));
     e.logCleared=true;assert(e.access().places.contains(10063));e.logCleared=false;
     e.open.insert(L"枯木地区 · 沉默祠堂·地下1楼");
@@ -383,11 +720,21 @@ static void testHunting(){
     e.time=1;
     builds.update(book,art,true,e.access());
     assert(!builds.lists[4].empty() && builds.lists[2].empty() && builds.lists[3].empty());
-    party.sync(builds,book,art);party.withCatch=true;party.generation=0;party.sync(builds,book,art);
-    assert(party.plan().full() && !party.plan().steps && party.plan().catches.size()==1);
+    party.sync(builds,book,art);
+    assert(!party.budget && !party.withCatch && party.plan().catches.empty());
+    party.withCatch=true;party.sync(builds,book,art);
+    assert(party.plan().canAdopt() && !party.plan().steps && party.plan().catches.size()<=1);
+    for(int i=party.plan().front;i<int(party.plan().members.size());++i)assert(!party.plan().members[i].catches());
+    party.withCatch=false;party.sync(builds,book,art);
+    assert(party.plan().catches.empty());
+    auto inventory=book.units;
+    book.units.resize(3);builds.update(book,art,true,e.access());
+    party.withCatch=true;party.sync(builds,book,art);
+    assert(party.plan().canAdopt() && party.plan().catches.size()==1);
     party.adopt();auto needed=party.plan().missing(book);
     assert(needed.size()==1 && needed.begin()->second==1);
     add(needed.begin()->first,3);assert(party.plan().missing(book).empty());
+    book.units=inventory;
     e.breeding=true;
     HuntAccess one=e.access();one.places={{10203,L"沉默祠堂"}};
     builds.update(book,art,true,one);
@@ -406,12 +753,826 @@ static void testHunting(){
     add(10203,3);assert(twoCopies.missing(book).empty());
     std::filesystem::remove(e.file);std::filesystem::remove(dir);
 }
-int main(){
+static void testTraitData(){
+    Controls ui;
+    auto& book=ui.book;auto& art=ui.art;
+    assert(book.load("data"));art.load("data");
+    assert(art.profiles.size()==580 && art.traitDesc.size()==139);
+    std::map<std::wstring,int> holders;
+    for(const auto& [id,entry]:book.entries){
+        const auto& st=art.profiles.at(id);
+        std::set<std::wstring> seen;
+        for(const auto& t:st.traits){
+            assert(!art.traitDesc.at(t).empty() && seen.insert(t).second);
+            ++holders[t];
+        }
+    }
+    assert(holders.size()==art.traitDesc.size() && holders.at(L"火之破防大")==47);
+    for(const auto& [trait,count]:holders){
+        int total=0;
+        for(const auto& [key,e]:book.entries){
+            const auto& t=art.profiles.at(key).traits;
+            const bool base=std::find(t,t+3,trait)!=t+3;
+            const bool either=base || std::find(t+3,t+6,trait)!=t+6;
+            assert(ui.fits(key,e,trait)==either);
+            assert(ui.fits(key,e,trait,1)==base);
+            assert(ui.fits(key,e,trait,2)==either);
+            total+=either;
+        }
+        assert(total==count);
+    }
+    constexpr Species id=Book::offset+263;
+    assert(book.name(id)==L"微笑蜥蜴" && art.catalogNumbers.at(id)==L"084" && art.innateSkill.at(id)==L"气息");
+    const auto& st=art.profiles.at(id);
+    assert(ui.fits(id,book.entries.at(id),L"２次行动") && !ui.fits(id,book.entries.at(id),L"火之破防",1));
+    const wchar_t* expected[]={L"连续×4",L"狂战士",L"带电体质",L"2次行动",L"火之破防大",L"全体攻击"};
+    for(int j=0;j<6;++j)assert(st.traits[j]==expected[j]);
+    assert(st.cap[4]==630 && art.traitDesc.at(L"狂战士").find(L"混乱")!=std::wstring::npos);
+    assert(art.traitDesc.at(L"带电体质").find(L"自身麻痹")!=std::wstring::npos);
+    auto fire=[&](const Profiles::Stats& stats,bool large,int level){
+        return rateMove(stats,art.abilities.at(L"火焰气息"),{85,L"火焰气息"},{L"气息",85},large,level).trait;
+    };
+    assert(fire(st,false,99).empty() && fire(st,true,1)==L"火之破防大");
+    Profiles::Stats sample{};
+    sample.traits[1]=L"火之破防大";sample.traits[5]=L"火之秘诀";
+    assert(fire(sample,false,19).empty() && fire(sample,false,20)==L"火之破防大");
+    sample.traits[1].clear();
+    assert(fire(sample,true,59).empty() && fire(sample,true,60)==L"火之秘诀");
+    for(auto t:{L"医术师",L"神圣疗愈",L"款待",L"恢复秘诀"}){
+        sample.traits[0]=t;
+        auto heal=rateMove(sample,art.abilities.at(L"贝霍玛拉"),{1,L"贝霍玛拉"},{L"全体恢复",1},false);
+        assert(heal.role==0 && heal.trait==(sample.traits[0]==L"恢复秘诀"?L"恢复秘诀":L""));
+    }
+}
+static void testRankedTrees(){
+    Book b;assert(b.load("data"));b.activeSlot=1;
+    constexpr Species target=10263,dragon=10015,slime=10003,bird=10054,fSlime=10021,fDragon=10044;
+    const auto& recipes=b.entries.at(target).recipes;
+    assert(recipes.size()==3 && !b.matches(recipes[0],dragon,slime));
+    assert(b.matches(recipes[0],dragon,fSlime) && b.matches(recipes[0],slime,fDragon));
+    assert(b.matches(recipes[1],10160,10046) && b.matches(recipes[2],dragon,bird));
+    int families=0;
+    for(const auto& [id,e]:b.entries)for(const auto& r:e.recipes)if(r.parents.empty()){
+        auto [a,c]=b.familyPair(r,[&](Species x,Species){return x==id?INT_MIN:1;});
+        assert(a && c && b.matches(r,a,c));
+        assert(b.entries.at(a).rank==r.rank || b.entries.at(c).rank==r.rank);
+        ++families;
+    }
+    assert(families==252);
+    Snapshot stock{};field::Pins wishes;wishes.counts[target]=1;HuntAccess access;SkillContext ctx;
+    for(const auto& [id,e]:b.entries)stock.inventory[id]={Record::unseen,0};
+    for(auto id:{slime,dragon})stock.inventory[id].owned=1;
+    b.chosen[target]=0;b.refresh(stock,wishes,&ctx);
+    assert(!b.plan.actions.back().stocked && b.plan.unmet && b.plan.familyRanks.size()==1);
+    assert(b.availability(recipes[0],&stock).find(L"F")!=std::wstring::npos);
+    Trail tree;tree.build(b,stock,wishes,ctx,access,target);
+    // Two G parents cannot produce the target directly. An F intermediate is legal.
+    assert(!tree.check(b,stock,wishes,access,&ctx)[0].materials);
+    if(tree.nodes.size()>1){
+        assert(tree.nodes.size()>3);
+        assert(b.matches(recipes[0],tree.nodes[1].id,tree.nodes[tree.nodes[1].end].id));
+    }
+    stock.inventory[fSlime].owned=1;b.refresh(stock,wishes,&ctx);
+    assert(b.plan.actions.back().stocked && b.plan.actions.back().right==fSlime);
+    tree.build(b,stock,wishes,ctx,access,target);
+    assert(tree.nodes.size()==3 && tree.nodes[2].id==fSlime);
+    tree.nodes[2].id=slime; // A bad pre-fix pin must never prompt this pairing.
+    auto old=tree.check(b,stock,wishes,access,&ctx);
+    assert(!old[0].materials && old[0].action.find(L"配方不符")!=std::wstring::npos);
+    b.chosen.clear();stock.inventory[fSlime].owned=0;stock.inventory[bird].owned=1;
+    b.dirty=true;b.refresh(stock,wishes,&ctx);
+    assert(b.plan.actions.back().recipe==2 && b.plan.actions.back().stocked);
+    tree.build(b,stock,wishes,ctx,access,target);
+    assert(tree.nodes.size()==3 && tree.nodes[1].id==dragon && tree.nodes[2].id==bird);
+    Individual u;u.uid=31;u.species=dragon;u.level=10;u.skills={{L"a",100}};
+    auto v=u;v.uid=32;v.species=bird;v.skills={{L"b",99}};b.units={u,v};
+    ctx.talents[L"ab"].kind=SkillNode::combine;ctx.talents[L"ab"].inputs={L"a",L"b"};
+    ctx.talents[L"a"].maxSp=100;ctx.talents[L"b"].maxSp=100;
+    tree.nodes[0].keep={L"ab"};
+    auto state=tree.check(b,stock,wishes,access,&ctx);
+    assert(!state[0].materials && state[0].points.at(L"ab").find(L"差 1 SP")!=std::wstring::npos);
+    b.units[1].skills[0].sp=100;assert(tree.check(b,stock,wishes,access,&ctx)[0].materials);
+    assert(tree.follow(b,ctx,target,0,b.units,{L"a",L"b"}));
+    assert(tree.nodes[1].preferred==31 && tree.nodes[2].keep.front()==L"b");
+    auto extra=v;extra.species=10014;extra.uid=33;extra.skills={{L"a",100}};
+    stock.inventory[10014].owned=1;b.units.push_back(extra);
+    wishes.monsterSkills[target]={L"ab"};
+    tree.build(b,stock,wishes,ctx,access,target);
+    assert(tree.nodes.size()==3 && tree.nodes[2].preferred==32 && tree.nodes[1].keep.front()==L"a");
+    assert(tree.check(b,stock,wishes,access,&ctx)[0].materials);
+    b.units.back().skills={{L"ab",0}};tree.build(b,stock,wishes,ctx,access,target);
+    assert(tree.nodes[2].preferred==33 && tree.nodes[2].keep.front()==L"ab");
+    b.units.back().reserved=true;tree.build(b,stock,wishes,ctx,access,target);
+    assert(tree.nodes[2].preferred==32);
+    {
+        Book real;Profiles profiles;assert(real.load("data"));profiles.load("data");real.activeSlot=1;
+        Snapshot inventory{};field::Pins build;build.counts[target]=1;
+        build.monsterSkills[target]={L"火之精髓",L"智力提升２",L"ＭＰ提升２"};
+        auto seed=[&](Species id,const wchar_t* key){
+            Individual copy;copy.uid=id;copy.level=10;copy.species=id;copy.synced=true;copy.party=3;
+            copy.skills={{key,0}};real.units.push_back(copy);inventory.inventory[id]={Record::recruited,1};
+        };
+        seed(10045,L"智力提升１");seed(10203,L"火之心");seed(10027,L"妖精");seed(10160,L"ＭＰ提升１");
+        Trail selected;
+        selected.build(real,inventory,build,profiles.skillCtx,access,target);
+        assert(selected.nodes.size()==7 && selected.nodes[0].keep==build.monsterSkills.at(target));
+        std::set<std::wstring> sources;
+        for(int j=0;j<7;++j){
+            const auto& n=selected.nodes[j];
+            if(n.end==j+1)sources.insert(n.keep.begin(),n.keep.end());
+            else{
+                const auto& ways=real.entries.at(n.id).recipes;
+                assert(std::any_of(ways.begin(),ways.end(),[&](const Recipe& r){
+                    return real.matches(r,selected.nodes[j+1].id,selected.nodes[selected.nodes[j+1].end].id);
+                }));
+            }
+        }
+        assert(sources.size()==3 && sources.contains(L"火之心") && sources.contains(L"智力提升１") && sources.contains(L"ＭＰ提升１"));
+        real.units.clear();inventory.inventory.clear();
+        seed(10084,L"防御");seed(10003,L"史莱姆源力");seed(10157,L"ＭＰ提升１");
+        seed(10045,L"智力提升１");seed(10203,L"火之心");
+        selected.build(real,inventory,build,profiles.skillCtx,access,target);
+        auto checked=selected.check(real,inventory,build,access,&profiles.skillCtx);
+        assert(selected.nodes.size()==9 && checked[0].sources.size()==3);
+        assert(std::none_of(checked.begin(),checked.end(),[](auto& row){return row.invalid || row.unverified;}));
+        assert(checked[selected.nextIndex(checked)].materials);
+        real.chosen[target]=1;
+        access.places={{10160,L"east"},{10046,L"west"}};
+        selected.build(real,inventory,build,profiles.skillCtx,access,target);
+        checked=selected.check(real,inventory,build,access,&profiles.skillCtx);
+        assert(checked[0].unverified && !checked[0].materials && selected.nodes.size()==3);
+        Controls ui;ui.itinerary=selected;ui.book=real;ui.pins=build;ui.frozen=std::make_shared<Snapshot>(inventory);
+        ui.art.skillCtx=profiles.skillCtx;
+        auto compare=[&](){ui.desk.invoke(ui,{{},TrailDesk::matchSkills,0,{}});};
+        ui.book.parentIds[{10132,10045}]={10045};compare();
+        assert(ui.desk.noMatch && ui.itinerary.nodes.size()==3 && !ui.desk.alternative);
+        ui.book.parentIds.clear();compare();
+        assert(ui.desk.alternative && ui.itinerary.nodes.size()==9 && ui.book.chosen==real.chosen);
+        assert(!ui.trailFixed && ui.pins.monsterSkills==build.monsterSkills && !ui.trailTrial);
+        int variants=0;
+        for(auto& arch:StageGuide::archetypes())for(auto& slot:arch.slots)if(slot.speciesAt(0)==target){
+            ++variants;
+            auto names=slot.skillsAt(0);
+            assert(std::wstring(names[0])==L"气息" && !std::wstring(names[1]).starts_with(L"智力"));
+        }
+        assert(variants==3);
+        auto stats=profiles.profiles.at(target);
+        auto breath=[&](bool large){
+            return rateMove(stats,profiles.abilities.at(L"火焰气息"),{85,L"火焰气息"},{L"气息",85},large);
+        };
+        int value=breath(false).value;
+        stats.cap[5]+=900;
+        assert(breath(false).value==value && breath(false).trait.empty() && breath(true).trait==L"火之破防大");
+        using D=TrailDesk;
+        auto edit=[&](D::Command cmd,int index=0,const std::wstring& key=L""){ui.desk.invoke(ui,{{},cmd,index,key});};
+        ui.art.talentInfo=profiles.talentInfo;
+        edit(D::changeSkill,0,L"智力提升２");edit(D::changeSkill,0,L"气息");
+        assert(ui.pins.monsterSkills==build.monsterSkills && ui.itinerary.nodes[0].keep.back()==L"气息");
+        edit(D::undo);edit(D::undo);assert(ui.itinerary.nodes.size()==9);
+        edit(D::chooseRecipe,1);
+        assert(ui.desk.pendingEdit && ui.itinerary.nodes.size()==9);
+        edit(D::discardPreview);
+        assert(!ui.desk.pendingEdit && ui.itinerary.nodes.size()==9);
+        edit(D::chooseRecipe,1);edit(D::applyPreview);
+        assert(ui.itinerary.nodes.size()>=3 && ui.itinerary.nodes[1].id==10160 &&
+               ui.itinerary.nodes.at(ui.itinerary.nodes[1].end).id==10046);
+        edit(D::undo);
+        ui.itinerary.focus=1;
+        assert(ui.itinerary.compatible(real,1,10015));
+        auto other=ui.itinerary.nodes[ui.itinerary.nodes[1].end].id;
+        edit(D::swapParent,10015);
+        assert(ui.desk.pendingEdit && ui.itinerary.nodes[1].id!=10015);
+        edit(D::applyPreview);
+        assert(ui.itinerary.nodes[1].id==10015 && ui.itinerary.nodes[ui.itinerary.nodes[1].end].id==other);
+        assert(ui.itinerary.nodes[0].end==int(ui.itinerary.nodes.size()));
+        edit(D::undo);assert(ui.itinerary.nodes.size()==9 && !ui.desk.changed(ui));
+    }
+    Book synth;Snapshot s{};synth.activeSlot=1;
+    for(Species id=1;id<=7;++id){
+        synth.entries[id].rank=id<=4?"E":id<7?"D":"C";
+        s.inventory[id]={Record::recruited,id<=4?1:0};
+    }
+    auto pair=[&](Species id,Species a,Species c){Recipe r;r.parents={a,c};synth.entries[id].recipes.push_back(r);};
+    pair(5,1,2);pair(6,3,4);pair(7,5,6);
+    auto results=Trail::upgrades(synth,s,{});
+    assert(results.size()==3 && results[0].nodes.front().id==7 && results[0].nodes.size()==7);
+    assert(results[0].nodes[1].end==4 && results[0].nodes[4].end==7);
+    synth.reserves[4]=1;assert(Trail::upgrades(synth,s,{}).size()==1);
+    synth.reserves.clear();synth.entries[6].recipes[0].parents={1,3};
+    assert(Trail::upgrades(synth,s,{}).size()==2);
+    s.inventory[1].owned=2;assert(Trail::upgrades(synth,s,{}).size()==3);
+    std::cout<<"252 ranked recipes, Raptile, skill caps and three-pair upgrades OK\n";
+}
+static void testScarceMaterials(){
+    Book b;Profiles art;assert(b.load("data"));art.load("data");b.activeSlot=1;
+    for(Species id:{10023u,10033u,10063u,10106u})assert(b.precious(id));
+    for(Species id:{10132u,10133u,10401u})assert(!b.precious(id));
+    Snapshot s{};field::Pins goals;HuntAccess access;
+    for(Species id:{10003u,10004u,10043u,10084u,10137u}){
+        Individual u;u.uid=id;u.species=id;u.synced=true;u.party=3;u.level=10;u.size=1;
+        u.skills={{art.innateSkill.at(id),0}};b.units.push_back(u);
+        s.inventory[id]={Record::recruited,1};
+    }
+    for(Species id:{10012u,10063u,10084u,10139u,10273u})access.places[id]=L"已开放";
+    goals.counts[10073]=1;goals.monsterSkills[10073]={L"全体恢复",L"智力提升３",L"神圣"};
+    b.chosen[10073]=0;
+    Trail t;
+    auto build=[&](Species root){
+        b.dirty=true;b.refresh(s,goals,&art.skillCtx);
+        t.build(b,s,goals,art.skillCtx,access,root,true);
+        assert(t.nodes.size()>1);
+        auto state=t.check(b,s,goals,access,&art.skillCtx);
+        for(const auto& check:state)assert(!check.invalid);
+    };
+    // Unknown, absent, and held metal slimes must all lose to an ordinary route.
+    for(int copies:{-1,0,1,2}){
+        if(copies>=0)s.inventory[10063]={Record::recruited,copies};
+        build(10073);
+        assert(t.nodes[0].keep==goals.monsterSkills.at(10073));
+        auto use=t.remaining(b,t.check(b,s,goals,access,&art.skillCtx));
+        assert(!use.rare && use.pairs==7 && use.stock==5 && use.unknown==3 && !use.hunts);
+        for(const auto& n:t.nodes)assert(!b.precious(n.id));
+        for(Species member:{10280u,10015u,10129u}){
+            auto it=std::find_if(t.nodes.begin(),t.nodes.end(),[&](const auto& n){return n.id==member;});
+            assert(it!=t.nodes.end() && std::find(it->keep.begin(),it->keep.end(),L"全体恢复")!=it->keep.end());
+            if(member==10129)assert(it->note.find(L"技能未接入")==std::wstring::npos);
+        }
+        build(10129);
+        for(const auto& n:t.nodes)assert(!b.precious(n.id));
+    }
+    // One known, non-party carrier joins a long mixed wild/stock route. Keep
+    // the original pairing and all three skills, including the innate one.
+    {
+        auto addUnit=[&](Species id,uint32_t uid,int party,std::wstring skill,int points){
+            Individual u;u.uid=uid;u.species=id;u.synced=true;u.party=party;u.level=11;u.size=1;
+            u.skills={{std::move(skill),points}};b.units.push_back(u);
+            s.inventory[id]={Record::recruited,s.lookup(id).owned.value_or(0)+1};
+        };
+        addUnit(10027,45,3,L"妖精",10);
+        addUnit(10045,1,3,L"智力提升１",0);
+        addUnit(10041,1340,1,L"智力提升２",200);
+        access.breeding=true;
+        build(10073);
+        const auto& ctx=art.skillCtx;
+        auto checks=[&](){return t.check(b,s,goals,access,&ctx);};
+        auto pos=[&](Species id){
+            auto it=std::find_if(t.nodes.begin(),t.nodes.end(),[&](const auto& n){return n.id==id;});
+            assert(it!=t.nodes.end());return int(it-t.nodes.begin());
+        };
+        auto st=checks();
+        auto use=t.remaining(b,st);
+        assert(use.pairs==8 && !use.rare && use.stock==6 && use.unknown==3);
+        assert(st.front().sources.at(L"神圣")==L"本种固有技能" && !st.front().unverified);
+        for(auto& row:st)assert(!row.invalid && !row.unverified && row.uid!=1340);
+        assert(t.nodes[1].id==10043 && t.nodes[t.nodes[1].end].id==10280);
+        for(Species id:{10129u,10015u,10280u}){
+            auto& keep=t.nodes[pos(id)].keep;
+            assert(keep.size()==2 && std::find(keep.begin(),keep.end(),L"智力提升２")!=keep.end() &&
+                std::find(keep.begin(),keep.end(),L"全体恢复")!=keep.end());
+        }
+        int bubble=pos(10041),candle=pos(10045),plant=pos(10027);
+        auto chain=t.trace(st,0,L"智力提升３");
+        assert(chain.contains(candle) && chain.contains(bubble) && chain.contains(pos(10129)) && !chain.contains(plant));
+        auto healing=t.trace(st,0,L"全体恢复");
+        assert(healing.contains(pos(10129)) && !healing.contains(candle) && !healing.contains(bubble));
+        assert(t.trace(st,0,L"神圣")==std::set<int>{0});
+        b.findUnit(1)->unspentSp=14;
+        TrailWork tasks;tasks.refresh(b,art,t,st,access);
+        assert(tasks.sp==85 && tasks.earn==71 && tasks.counts[TrailWork::invest]==1);
+        assert(tasks.counts[TrailWork::verify]>=3 && tasks.counts[TrailWork::hunt]==0);
+        assert(st[candle].uid==1 && st[plant].uid==45 && !st[bubble].ready && !st[bubble].materials);
+        assert(st[candle].action==L"差 85 SP");
+        // Both UIDs still exist, but a protected individual is no longer
+        // available. Recheck the actual pair, not just the saved IDs.
+        assert(st[bubble].alternative==1340);
+        b.findUnit(45)->reserved=true;st=checks();
+        assert(st[bubble].candidate==1340 && st[candle].deferred && st[plant].deferred);
+        b.findUnit(45)->reserved=false;
+        b.findUnit(1)->skills[0].sp=85;
+        st=checks();assert(st[bubble].materials);
+        // The same fixed tree must advance if the new individual actually carries the skill.
+        auto oldUnits=b.units;auto oldStock=s;
+        std::erase_if(b.units,[](const auto& u){return u.uid==1 || u.uid==45;});
+        s.inventory[10045].owned=s.inventory[10027].owned=0;
+        addUnit(10041,2000,3,L"智力提升２",0);
+        st=checks();use=t.remaining(b,st);
+        assert(st[bubble].uid==2000 && st[candle].covered && st[plant].covered && use.pairs==7);
+        b.findUnit(2000)->skills.clear();st=checks();
+        // Both planned parents disappeared. The party still has the exact
+        // talent, so do not send the player back to catch those parents.
+        assert(st[bubble].candidate==1340 && !st[bubble].ready && st[candle].deferred && st[plant].deferred);
+        b.findUnit(1340)->reserved=true;st=checks();
+        assert(!st[bubble].ready && st[bubble].checkSkills && !st[candle].covered && !st[plant].covered);
+        b.findUnit(1340)->reserved=false;
+        addUnit(10280,2001,3,L"智力提升２",190);
+        b.findUnit(2001)->skills.push_back({L"全体恢复",0});
+        st=checks();
+        assert(st[bubble].covered && !st[0].materials && st[pos(10280)].action==L"差 10 SP");
+        b.findUnit(2001)->skills[0].sp=200;
+        st=checks();assert(st[0].materials && st[pos(10280)].action.empty());
+        b.units=std::move(oldUnits);s=std::move(oldStock);
+        b.findUnit(1)->reserved=true;
+        build(10073);st=checks();
+        assert(st[0].unresolved.contains(L"智力提升３") && !st[0].unresolved.contains(L"神圣"));
+        assert(st[0].unresolved.at(L"智力提升３")==pos(10012) &&
+               st[pos(10012)].unresolved.contains(L"智力提升１"));
+        for(auto& row:st)assert(row.uid!=1 && row.uid!=1340);
+    }
+    // A deliberately requested metal child still needs both copies.
+    build(10023);assert(t.nodes.size()==3 && t.nodes[1].id==10063 && t.nodes[2].id==10063);
+    s.inventory[10063].owned=1;
+    auto checked=t.check(b,s,goals,access,&art.skillCtx);
+    assert(checked[1].ready!=checked[2].ready);
+    auto use=t.remaining(b,checked);
+    assert(use.pairs==1 && use.stock==1 && use.rare==2 && use.firstRare==1 && use.hunts==1 && !use.unknown);
+    s.inventory[10063].owned=0;
+    TrailWork duplicate;duplicate.refresh(b,art,t,t.check(b,s,goals,access,&art.skillCtx),access);
+    assert(duplicate.cost.hunts==2 && duplicate.tasks.size()==1 && duplicate.tasks.front().quantity==2);
+    // Two unconfirmed occurrences of the same species must remain distinguishable.
+    auto pending=t.check(b,s,goals,access,&art.skillCtx);
+    pending[1].unknown=pending[2].unknown=true;
+    duplicate.refresh(b,art,t,pending,access);
+    assert(duplicate.counts[TrailWork::verify]==2 && duplicate.tasks.size()==2);
+    assert(duplicate.tasks[0].node==1 && duplicate.tasks[1].node==2);
+    assert(duplicate.tasks[0].title.ends_with(L"1/2") && duplicate.tasks[1].title.ends_with(L"2/2"));
+    assert(duplicate.tasks[0].detail.ends_with(b.name(10023)));
+    s.inventory[10063].owned=1;
+    s.inventory[10023]={Record::recruited,1};
+    use=t.remaining(b,t.check(b,s,goals,access,&art.skillCtx));
+    assert(!use.pairs && !use.stock && !use.rare && !use.hunts);
+    s.inventory.erase(10023);
+    // Species-bound recipes including rare parents remain selectable.
+    b.chosen[10401]=1;build(10401);
+    assert(t.nodes[1].id==10021 && t.nodes[t.nodes[1].end].id==10063);
+    assert(b.chosen.at(10073)==0 && b.chosen.at(10401)==1);
+    std::cout<<"Common ingredients, inherited healing, scarce copies and explicit metal goals OK\n";
+}
+static void testBreedLevels(){
+    using P=BreedLevels;
+    assert(P::bonus(20)==1 && P::bonus(29)==1 && P::bonus(30)==2 && P::bonus(39)==2 && P::bonus(40)==3);
+    assert(P::minimum(2)==30 && P::minimum(3)==40 && P::minimum(5)==60 && P::minimum(20)==200);
+    assert(P::minimum(10,true)==100 && P::minimum(10)==110 && P::minimum(17)==180);
+    assert(P::plan(3,true,20,0,20,0).phase==P::met && P::plan(3,true,25,0,15,0).phase==P::met);
+    assert(P::plan(3,true,10,1,10,1).phase==P::training); // max(+1,+1), not their sum
+    assert(P::plan(3,true,15,1,15,0).phase==P::met && P::plan(3,true,10,0,10,2).phase==P::met);
+    assert(P::plan(3,true,10,-1,10,0).phase==P::incomplete && P::plan(3,true,20,-1,20,0).phase==P::met);
+    assert(P::plan(3,true,1,3,100,0).missing==9);
+    assert(P::plan(20,true,50,10,50,0).phase==P::preview && P::plan(20,true,50,10,60,0).phase==P::met);
+    for(int target:{2,3,5,20})for(int base=0;base<=target;++base)
+        for(int a=1;a<=100;++a)for(int b=1;b<=100;++b){
+            const auto p=P::plan(target,true,a,base,b,0);
+            const auto rev=P::plan(target,true,b,0,a,base);
+            assert(p.phase==rev.phase && p.left==rev.right && p.right==rev.left);
+            const bool met=std::min(a,b)>=10 && base+P::bonus(a+b)>=target;
+            assert((p.phase==P::met)==met);
+            if(p.phase==P::training){
+                assert(p.left>=std::max(10,a) && p.right>=std::max(10,b) && std::max(p.left,p.right)<=100);
+                assert(p.left+p.right==std::max(p.first,std::max(a,10)+std::max(b,10)));
+                assert(p.left+p.right-a-b==p.missing && p.missing>0);
+            }
+        }
+    std::cout<<"Same-species plus levels, unknowns, disputed high-level thresholds and balanced level goals OK\n";
+}
+static void testTreeWorkbench(const std::filesystem::path& root,const CLSID& png,bool pictures=true){
+    Controls ui;ui.offline=true;ui.directory=root/L"workbench";
+    assert(std::filesystem::create_directory(ui.directory));
+    auto& b=ui.book;
+    assert(b.load("data"));ui.art.load("data");b.activeSlot=1;
+    auto snap=std::make_shared<Snapshot>();ui.frozen=snap;
+    for(auto id:{10073u,10280u,10015u,10012u,10027u,10004u})snap->inventory[id]={Record::seen,0};
+    auto& ex=ui.exploration;ex.sync(b,ui.directory);ex.manual=true;ex.breeding=true;ex.time=2;
+    ex.open={L"大树地区 · 拧拧台地",L"原木地区 · 盛夏海岸",L"枯木地区 · 干巴荒野"};
+    auto& d=ui.desk;auto& t=ui.itinerary;
+    using D=TrailDesk;
+    auto draw=[&](const wchar_t* save=nullptr,int width=1024,int height=600){
+        Bitmap screen(width,height);
+        {Graphics g(&screen);d.paint(ui,g,width,height);}
+        if(save && pictures)assert(screen.Save(save,&png)==Ok);
+        for(auto& link:d.links)if(link.rect.w>0 && link.rect.h>0){
+            assert(link.rect.x>=0 && link.rect.y>=0 && link.rect.x+link.rect.w<=width && link.rect.y+link.rect.h<=height);
+        }
+        for(auto i:d.visible)for(auto j:d.visible)if(i<j && t.nodes[i].depth==t.nodes[j].depth)
+            assert(std::abs(d.points[i].Y-d.points[j].Y)>=D::cardH);
+    };
+    auto invoke=[&](D::Command cmd,int i=0,std::wstring key=L""){d.invoke(ui,{{},cmd,i,key});draw();};
+    auto visible=[&](D::Command cmd){return std::any_of(d.links.begin(),d.links.end(),[&](auto& l){return l.cmd==cmd;});};
+    auto append=[](Trail& tree,Species id,int parent,int end){
+        auto& n=tree.nodes.emplace_back();n.id=id;n.parent=parent;n.end=end;
+        if(parent>=0)n.depth=tree.nodes[parent].depth+1;
+        n.note=L"配种";
+    };
+    const std::vector<std::wstring> full={L"全体恢复",L"智力提升３",L"神圣"};
+    ui.pins.counts[10073]=1;ui.pins.monsterSkills[10073]=full;
+    ui.populate();ui.act(Controls::trailOpen,10073);draw();
+    assert(t.loadout()==full && t.depth()==Trail::complete && visible(D::aimMenu));
+    // The first screen of a deep plan must show the goal and both parents
+    // without zooming the entire tree down to unreadable card sizes.
+    assert(t.nodes.size()>2 && t.nodes[t.nodes[1].end].end==int(t.nodes.size()));
+    for(int i:{0,1,t.nodes[1].end}){
+        auto box=d.card(i);
+        assert(box.y>=d.view.y && box.y+box.h<=d.view.y+d.view.h);
+    }
+    auto original=t;
+    invoke(D::locate,1);assert(visible(D::skillPlan));
+    invoke(D::skillPlan);assert(!t.focus && t.samePlan(original));
+    for(const auto& key:full)assert(std::any_of(d.links.begin(),d.links.end(),[&](auto& link){
+        return link.cmd==D::highlight && link.index==0 && link.key==key;
+    }));
+    invoke(D::highlight,0,full[1]);
+    assert(d.traceKey==full[1] && !d.traceFrom && visible(D::endTrace) && visible(D::skillPlan));
+    invoke(D::endTrace);invoke(D::back);
+    d.resetView=true;draw();
+    {
+        // A progress change is local to the desk, never a journal navigation.
+        const auto initial=ex;
+        const auto here=t.focus;
+        d.autoFit=false;d.dx+=19;d.dy-=9;
+        float px=d.dx,py=d.dy,z=d.scale;
+        invoke(D::showTasks);invoke(D::progress);
+        assert(d.progressPanel && d.tasksOpen && ui.trailView && !ui.progressOrigin && !ui.exploring);
+        assert(visible(D::applyProgress) && !visible(D::openTask) && !visible(D::selectNode));
+        invoke(D::setProgressTime,1);invoke(D::progressBreed);
+        invoke(D::progressRegion,0);invoke(D::progressAll);
+        assert(ex.time==initial.time && ex.breeding==initial.breeding && ex.open==initial.open);
+        assert(d.progressPanel->draft.regionSelected(0));
+        draw(L"build/tree-progress.png");invoke(D::back);
+        assert(!d.progressPanel && d.tasksOpen && ex.time==initial.time && ex.open==initial.open);
+        assert(d.dx==px && d.dy==py && d.scale==z && t.focus==here && t.samePlan(original));
+        invoke(D::showTasks);invoke(D::section,4);invoke(D::progress);
+        invoke(D::setProgressTime,1);invoke(D::progressRegion,0);
+        invoke(D::progressAll);invoke(D::progressStory);invoke(D::setProgressLimit,0);
+        invoke(D::applyProgress);
+        assert(ui.trailView && !d.progressPanel && d.page.tab==4 && !ui.progressOrigin);
+        assert(t.samePlan(original) && d.dx==px && d.dy==py && d.scale==z && d.checkedAccess==ex.access(true));
+        assert(ex.regionSelected(0) && ex.time==1 && ex.limit==0 && ex.logCleared);
+        Exploration loaded;loaded.sync(b,ui.directory);
+        assert(loaded.regionSelected(0) && !loaded.time && loaded.limit==0 && loaded.logCleared);
+        invoke(D::progress);invoke(D::progressStory);
+        d.progressPanel->draft.file=ui.directory/L"other.txt";
+        invoke(D::applyProgress);
+        assert(!d.progressPanel && ex.logCleared && !std::filesystem::exists(ui.directory/L"other.txt"));
+        auto real=ex.file;ex.file=ui.directory/L"not-a-folder"/L"progress.txt";
+        invoke(D::progress);invoke(D::progressStory);invoke(D::applyProgress);
+        assert(d.progressPanel && d.progressPanel->failed && ex.logCleared);
+        invoke(D::cancelProgress);ex=initial;assert(ex.file==real);ex.persist();
+        d.page={};d.history.clear();d.message.clear();d.resetView=true;draw();
+    }
+    invoke(D::aimMenu);
+    assert(visible(D::chooseStep));
+    invoke(D::chooseStep,70,L"神圣");
+    assert(d.pendingEdit && visible(D::applyPreview) && d.pendingEdit->route.nodes.size()==1 && t.samePlan(original));
+    draw(L"build/tree-compare.png");
+    invoke(D::back);assert(!d.pendingEdit && t.samePlan(original));
+    invoke(D::changeDepth,Trail::speciesOnly);invoke(D::applyPreview);
+    assert(t.depth()==Trail::speciesOnly && t.nodes.front().keep.empty() && t.loadout()==full && !d.changed(ui));
+    invoke(D::skillPlan);assert(!visible(D::highlight) && visible(D::editor) && visible(D::aimMenu));
+    invoke(D::undo);assert(t.samePlan(original));
+    invoke(D::chooseStep,70,L"神圣");invoke(D::applyPreview);
+    assert(t.depth()==Trail::practical && t.aim.move==L"贝霍玛拉" && t.aim.sp==70 && d.planWork.cost.hunts==1);
+    assert(t.loadout()==full && t.nodes.front().keep.size()==1 && !d.changed(ui));
+    auto preview=t;
+    auto undoCount=d.revisions.size();
+    invoke(D::progress);invoke(D::progressRegion,4);invoke(D::progressAll);
+    if(d.progressPanel->draft.regionSelected(4))invoke(D::progressAll);
+    invoke(D::applyProgress);
+    assert(!d.progressPanel && d.revisions.size()==undoCount && preview.samePlan(t) &&
+           !d.progressNotice.empty() && !d.planWork.cost.hunts && ui.pins.monsterSkills.at(10073)==full);
+    invoke(D::progress);invoke(D::progressRegion,4);invoke(D::progressAll);invoke(D::applyProgress);
+    assert(d.planWork.cost.hunts==1 && preview.samePlan(t) && !ui.trailFixed);
+    invoke(D::pin);assert(ui.trailFixed && !ui.trailError);
+    Trail saved;assert(saved.load(ui.trailPath,b) && saved.samePlan(t) && saved.aim.full==full);
+    invoke(D::progress);invoke(D::setProgressTime,0);invoke(D::applyProgress);
+    assert(ui.trailFixed && ui.storedTrail.samePlan(saved) && saved.samePlan(t) && !d.progressPanel);
+    invoke(D::changeDepth,Trail::complete);invoke(D::applyPreview);
+    assert(t.loadout()==full && t.nodes.front().keep==full && ui.storedTrail.samePlan(saved) && !ui.trailFixed &&
+           t.aim.sp==30 && t.aim.tree==L"全体恢复");
+    invoke(D::undo);assert(ui.trailFixed && t.samePlan(saved));
+    auto add=[&](Species id,uint32_t uid,int party,std::vector<LearnedSkill> skills){
+        Individual u;u.species=id;u.uid=uid;u.party=party;u.level=11;u.size=1;
+        u.skills=std::move(skills);u.synced=true;u.unspentSp=14;b.units.push_back(u);
+        auto& row=snap->inventory[id];row.owned=row.owned.value_or(0)+1;
+    };
+    add(10073,501,3,{{L"神圣",60}});
+    b.dirty=true;ui.populate();draw();
+    assert(d.checks[0].ready && !d.planWork.achieved && d.planWork.sp==10 && !d.planWork.earn);
+    assert(d.planWork.progress.find(L"可直接加点")!=std::wstring::npos);
+    assert(d.planWork.trainable.empty());
+    b.findUnit(501)->unspentSp=3;b.dirty=true;ui.populate();draw();
+    assert(d.planWork.trainable.at(501).value==70 && d.planWork.earn==7);
+    invoke(D::showTasks);assert(visible(D::queueTraining));invoke(D::queueTraining);
+    assert(ui.trainer.manualTrainees.size()==1 && ui.trainer.manualTrainees[0].skillTree==L"神圣");
+    auto goalText=ui.trainer.manualTrainees.front();
+    Individual check=*b.findUnit(501);check.unspentSp=10;
+    assert(goalText.progressText(check).find(L"可点至 70 SP")!=std::wstring::npos);
+    check.skills[0].sp=70;
+    assert(goalText.progressText(check).find(L"已达 70 SP")!=std::wstring::npos);
+    invoke(D::queueTraining);assert(ui.trainer.manualTrainees.size()==1);
+    invoke(D::viewTraining);assert(!ui.trailView && ui.trainingView);
+    ui.act(Controls::back);assert(ui.trailView && d.tasksOpen);
+    invoke(D::showTasks);
+    b.findUnit(501)->skills[0].sp=70;b.dirty=true;ui.populate();draw();
+    assert(d.planWork.achieved && d.planWork.tasks.empty());
+    invoke(D::pin);assert(!ui.trailFixed);
+    ui.pins={};b.units.clear();snap->inventory[10073].owned=0;
+    add(10027,45,3,{{L"妖精",10},{L"光之防护",0}});
+    add(10027,1320,2,{{L"妖精",10},{L"光之防护",5}});
+    add(10004,30,3,{{L"暗之心",10}});
+    assert(TrailWork::identify(b,*b.findUnit(45)).find(L"光之防护 0")!=std::wstring::npos);
+    assert(TrailWork::identify(b,*b.findUnit(1320)).find(L"光之防护 5")!=std::wstring::npos);
+    b.dirty=true;ui.populate();
+    // A stale pairing should have a shortcut from the root to the verification list.
+    Trail stale;
+    append(stale,10073,-1,3);append(stale,10015,0,2);append(stale,10015,0,3);
+    ui.startTrail(stale,false,false);draw();
+    assert(d.checks[0].invalid && visible(D::taskFilter));
+    invoke(D::taskFilter,TrailWork::verify);
+    assert(d.tasksOpen && d.taskKind==TrailWork::verify && visible(D::openTask));
+    invoke(D::showTasks);assert(!d.tasksOpen);
+    Trail multi;
+    append(multi,10280,-1,5);append(multi,10015,0,2);append(multi,10012,0,5);
+    append(multi,10027,2,4);append(multi,10004,2,5);
+    ui.startTrail(multi,false,false);draw();
+    assert(d.checks[2].materials && d.planWork.counts[TrailWork::breed]==1);
+    invoke(D::showTasks);assert(d.tasksOpen && visible(D::openTask));
+    draw(L"build/tree-tasks.png");invoke(D::openTask,0);assert(!d.tasksOpen && t.focus==2);
+    draw(L"build/tree-parents.png",1366,810);
+    invoke(D::openCatch,2);assert(visible(D::useCatch));invoke(D::useCatch);
+    assert(d.pendingEdit && d.pendingEdit->work.cost.pairs==1 && d.planWork.cost.pairs==2);
+    ex.open.clear();draw();assert(!d.pendingEdit->barrier.empty() && !visible(D::applyPreview));
+    invoke(D::applyPreview);assert(t.nodes.size()==5 && d.pendingEdit);
+    ex.open.insert(L"原木地区 · 盛夏海岸");draw();invoke(D::applyPreview);
+    assert(t.nodes.size()==3 && t.nodes[2].id==10012 && d.checks[2].catchable());
+    invoke(D::undo);assert(t.samePlan(multi));
+    b.findUnit(45)->level=6;b.findUnit(1320)->level=9;b.dirty=true;ui.populate();draw();
+    assert(d.planWork.trainable.at(45).value==10);
+    invoke(D::showTasks);invoke(D::queueTraining);invoke(D::showTasks);
+    assert(ui.trainer.manualTrainees.size()==1 && ui.trainer.manualTrainees[0].uid==45 &&
+           ui.trainer.manualTrainees[0].kind==TraineeGoal::goalLevel);
+    b.findUnit(45)->level=11;b.findUnit(1320)->level=11;b.dirty=true;ui.populate();
+    t.nodes[2].keep={L"全体恢复"};d.checks.clear();invoke(D::openCatch,2);
+    assert(!visible(D::useCatch));invoke(D::useCatch);assert(!d.pendingEdit);
+    t.nodes[2].keep.clear();d.checks.clear();invoke(D::locate,3);invoke(D::seeUnits);
+    assert(visible(D::protectUnit));invoke(D::protectUnit,45);
+    assert(b.findUnit(45)->reserved && d.checks[3].uid==1320);
+    invoke(D::protectUnit,45);assert(!b.findUnit(45)->reserved);
+    invoke(D::pickUnit,1320);invoke(D::applyPreview);assert(d.checks[3].uid==1320);
+    b.findUnit(1320)->party=1;b.dirty=true;ui.populate();draw();
+    assert(!d.checks[3].ready && !d.checks[2].materials && d.checks[3].action==L"指定个体不可用");
+    b.findUnit(1320)->party=2;
+    t.nodes[1].id=10027;t.nodes[3].preferred=45;
+    auto st=t.check(b,*snap,ui.pins,ui.trailAccess(),&ui.art.skillCtx);
+    assert(st[1].uid==1320 && st[3].uid==45);
+    // A monster that is hard to breed should show precisely which two units to level.
+    Trail big;
+    append(big,10355,-1,3);append(big,10003,0,2);append(big,10003,0,3);
+    big.nodes[1].note=big.nodes[2].note=L"可捕获";
+    b.units.clear();snap->inventory.clear();ui.pins={};
+    snap->inventory[10355]={Record::seen,0};snap->inventory[10003]={Record::seen,0};
+    ex.manual=ex.breeding=true;ex.open.insert(L"枯木地区 · 干巴荒野");
+    b.dirty=true;ui.populate();ui.startTrail(big,false,false);draw();
+    auto syncStock=[&](){b.dirty=true;ui.populate();draw();};
+    assert(d.checks[0].plusPlan && d.checks[0].plusPlan->phase==BreedLevels::preparing);
+    assert(!d.planWork.counts[TrailWork::verify] && d.planWork.counts[TrailWork::hunt]==2);
+    assert(d.planWork.tasks.size()==1 && d.planWork.tasks[0].detail.find(L"每对合计 40 级")!=std::wstring::npos);
+    add(10003,601,3,{});add(10003,602,3,{});
+    auto& first=*b.findUnit(601);auto& second=*b.findUnit(602);
+    first.level=12;second.level=16;first.plus=second.plus=0;syncStock();
+    assert(!d.checks[0].materials && d.checks[0].plusPlan->missing==12 && d.planWork.levels==12);
+    assert(!d.planWork.counts[TrailWork::verify] && d.planWork.counts[TrailWork::train]==2);
+    assert(d.planWork.trainable.at(601).value==20 && d.planWork.trainable.at(602).value==20);
+    assert(t.nextStep(b,d.checks).find(L"Lv.20")!=std::wstring::npos);
+    draw(L"build/tree-levels.png",1340,786);
+    invoke(D::showTasks);invoke(D::queueTraining);
+    int raised=0;
+    for(const auto& target:ui.trainer.manualTrainees)
+        if((target.uid==601 || target.uid==602) && target.kind==TraineeGoal::goalLevel && target.targetValue==20)++raised;
+    assert(raised==2);invoke(D::showTasks);
+    first.level=25;second.level=14;syncStock();
+    assert(d.planWork.levels==1 && d.planWork.trainable.size()==1 && d.planWork.trainable.at(602).value==15);
+    second.level=15;syncStock();
+    assert(d.checks[0].materials && !d.planWork.levels && d.planWork.counts[TrailWork::breed]==1);
+    ex.breeding=false;syncStock();
+    assert(!d.checks[0].materials && d.checks[0].action==L"先确认配种解锁");
+    ex.breeding=true;first.level=second.level=10;first.plus=-1;syncStock();
+    assert(!d.checks[0].materials && d.planWork.counts[TrailWork::verify] && d.planWork.trainable.empty());
+    first.plus=2;syncStock();assert(d.checks[0].materials);
+    second.reserved=true;syncStock();assert(!d.checks[0].materials && d.planWork.trainable.empty());
+    invoke(D::progress);invoke(D::progressBreed);
+    b.activeSlot=2;ui.syncTrail();assert(!d.progressPanel && ui.itinerary.nodes.empty());
+    std::filesystem::remove_all(ui.directory);
+    std::cout<<"Tree depth, spell milestone, catch preview, task list, role and same-name parent protection OK\n";
+}
+static void testTreeNavigation(const std::filesystem::path& root,const CLSID& png,bool pictures=true){
+    Controls ui;ui.offline=true;ui.directory=root/L"tree-nav";
+    assert(std::filesystem::create_directory(ui.directory));
+    assert(ui.book.load("data"));ui.art.load("data");
+    ui.tab=Controls::dex;ui.populate();
+    using D=TrailDesk;
+    auto& d=ui.desk;auto& p=d.picker;
+    auto draw=[&](const wchar_t* file=nullptr,int w=1366,int h=810){
+        Bitmap b(w,h);
+        {Graphics g(&b);d.paint(ui,g,w,h);}
+        if(file && pictures)assert(b.Save(file,&png)==Ok);
+        if(p.active)for(const auto& l:d.links){
+            auto r=l.rect;
+            assert(r.x>=0 && r.y>=0 && r.x+r.w<=w && r.y+r.h<=h && r.w>0 && r.h>0);
+            assert(d.hit(r.x+r.w/2,r.y+r.h/2)==&l);
+        }
+    };
+    auto invoke=[&](D::Command cmd,int index=0){d.invoke(ui,{{},cmd,index,{}});};
+    // These are also direct launcher destinations. No prior goal or synced save is required.
+    ui.openPage(Controls::openTreeRanch);draw();
+    assert(p.active && p.group==TrailPicker::ranch && ui.itinerary.nodes.empty());
+    p.query=L"史莱姆";p.restart();draw();
+    invoke(D::manageRanch);assert(!ui.trailView && ui.inRanch() && ui.ranchQuery==L"史莱姆");
+    ui.act(Controls::showReserves);ui.act(Controls::back);draw();
+    assert(ui.trailView && p.active && p.group==TrailPicker::ranch && p.query==L"史莱姆");
+    invoke(D::cancelBrowse);assert(!ui.trailView && ui.tab==Controls::dex);
+    ui.openPage(Controls::openTreeTeam);draw(L"build/tree-team.png");
+    assert(p.active && p.group==TrailPicker::team && p.teams.stage && p.teams.members.size()==4);
+    draw(L"build/tree-team-small.png",1024,600);
+    invoke(D::teamStyle,2);invoke(D::teamTier,2);draw();
+    invoke(D::manageTeam);assert(ui.inAdvisor() && ui.stageView && ui.stageArchIdx==2 && ui.stageTierIdx==2);
+    ui.act(Controls::trailHome);draw();
+    assert(p.active && p.group==TrailPicker::team && p.teams.arch==2 && p.teams.tier==2);
+    invoke(D::pickGroup,TrailPicker::ranch);draw();
+    assert(p.query==L"史莱姆");
+    invoke(D::clearFind);invoke(D::cancelBrowse);
+    ui.openPage(Controls::openTreePage);
+    assert(ui.trailView && p.active && ui.itinerary.nodes.empty());
+    draw(L"build/tree-finder.png");
+    assert(p.results.size()==580);
+    draw(L"build/tree-finder-small.png",1024,600);
+    invoke(D::pickRank,3);draw();
+    assert(!p.results.empty());
+    for(auto id:p.results)assert(ui.book.entries.at(id).rank=="E");
+    invoke(D::pickPage,1);draw();assert(p.row==p.perPage);
+    invoke(D::clearFind);
+    p.query=L"危笑蜥蜴";p.restart();draw(L"build/tree-find-name.png");
+    assert(p.picked()==10263 && p.results.size()==1);
+    assert(ui.art.catalogNumbers.at(10263)==L"084");
+    for(auto q:{L"084",L"84",L"No.084",L"#263",L"气息"}){
+        p.query=q;p.restart();draw();
+        assert(std::find(p.results.begin(),p.results.end(),Species(10263))!=p.results.end());
+    }
+    p.query=L"84";p.restart();draw();
+    invoke(D::pickTarget,10263);draw(L"build/tree-preview.png");
+    assert(!p.active && ui.itinerary.nodes.front().id==10263 && ui.pins.counts.empty());
+    assert(ui.itinerary.nodes.size()>=3);
+    invoke(D::returnResults);draw();
+    assert(p.query==L"84" && p.picked()==10263);
+    invoke(D::resumeCurrent);draw();
+    invoke(D::section,2);invoke(D::browse);draw();
+    invoke(D::cancelBrowse);draw();
+    assert(d.page.tab==2 && ui.itinerary.nodes.front().id==10263);
+    invoke(D::browse);p.query=L"#29";p.restart();draw();
+    assert(p.picked()==10029);
+    invoke(D::pickTarget,10029);draw();
+    assert(d.recent.size()==1 && ui.itinerary.nodes.front().id==10029);
+    invoke(D::browse);draw(L"build/tree-recent.png");invoke(D::resumeRecent);
+    assert(d.page.tab==2 && ui.itinerary.nodes.front().id==10263);
+    invoke(D::locate,1);invoke(D::section,1);draw();
+    auto branch=ui.itinerary.nodes[1].id;
+    assert(std::any_of(d.links.begin(),d.links.end(),[&](auto& l){return l.cmd==D::openInspected && l.index==int(branch);}));
+    d.page.scroll=40;draw();
+    auto oldX=d.dx,oldY=d.dy,oldScale=d.scale;int oldScroll=d.page.scroll;
+    invoke(D::openInspected,int(branch));draw(L"build/tree-branch.png");
+    assert(d.previousTree()>=0 && ui.itinerary.nodes.front().id==branch);
+    assert(ui.itinerary.upstream.contains(10263) && ui.itinerary.nodes.size()>=3);
+    assert(std::none_of(ui.itinerary.nodes.begin(),ui.itinerary.nodes.end(),[](const auto& n){return n.id==10263;}));
+    invoke(D::redo);draw();
+    assert(d.previousTree()>=0 && ui.itinerary.nodes.front().id==branch);
+    assert(std::none_of(ui.itinerary.nodes.begin(),ui.itinerary.nodes.end(),[](const auto& n){return n.id==10263;}));
+    invoke(D::back);draw();
+    assert(ui.itinerary.nodes.front().id==10263 && ui.itinerary.focus==1 && d.page.tab==1 &&
+           d.page.scroll==oldScroll && oldX==d.dx && oldY==d.dy && oldScale==d.scale);
+    invoke(D::root);invoke(D::section,2);
+    invoke(D::leave);assert(!ui.trailView && ui.tab==Controls::dex && !ui.selected);
+    ui.act(Controls::trailFind);draw();assert(p.active && p.fromJournal);
+    invoke(D::cancelBrowse);assert(!ui.trailView && ui.tab==Controls::dex);
+    ui.act(Controls::trailFind);draw();invoke(D::resumeCurrent);draw();
+    assert(ui.trailView && !p.active && d.page.tab==2);
+    invoke(D::leave);
+    ui.act(Controls::trailHome);assert(ui.trailView && !p.active && d.page.tab==2);
+    draw();invoke(D::applySkills);draw();
+    assert(ui.pins.counts.at(10263)==1 && std::filesystem::exists(ui.directory/L"targets.txt"));
+    invoke(D::browse);invoke(D::pickGroup,TrailPicker::tracked);draw();
+    assert(p.picked()==10263 && p.results.size()==1);
+    invoke(D::cancelBrowse);invoke(D::leave);
+    ui.book.activeSlot=1;ui.syncTrail();
+    assert(d.recent.empty() && ui.itinerary.nodes.empty());
+    // No preferred goal: entering the desk should not pick the first numeric ID.
+    ui.pins.counts[10029]=1;ui.book.priority=0;
+    ui.act(Controls::trailHome);draw();
+    assert(p.active && p.group==TrailPicker::tracked && p.results.size()==2);
+    invoke(D::pickTarget,10263);invoke(D::pin);
+    assert(ui.trailFixed && ui.storedTrail.nodes.front().keep.empty());
+    // A pin is a snapshot. Changing tracked talents must not silently redirect the
+    // explicit goal link to that snapshot or write through to the old route.
+    ui.pins.monsterSkills[10263]={L"气息"};ui.book.dirty=true;ui.populate();
+    ui.act(Controls::trailOpen,10263);draw();
+    assert(!ui.trailFixed && ui.itinerary.nodes.front().keep==ui.pins.monsterSkills.at(10263));
+    assert(ui.storedTrail.nodes.front().keep.empty());
+    invoke(D::saved);draw();
+    assert(ui.trailFixed && ui.itinerary.nodes.front().keep.empty());
+    invoke(D::goal,10263);draw();
+    assert(!ui.trailFixed && !d.changed(ui));
+    invoke(D::pin);assert(ui.trailFixed);
+    invoke(D::resumeRecent);draw();
+    assert(!ui.trailFixed && ui.itinerary.nodes.front().keep.empty());
+    invoke(D::leave);ui.pins.monsterSkills.erase(10263);ui.pins.counts.erase(10029);
+    ui.book.activeSlot=0;ui.syncTrail();
+    ui.act(Controls::showAdvisor);ui.act(Controls::stageToggle);ui.act(Controls::stageSlot,1);
+    {Bitmap b(Controls::width,Controls::height);Graphics g(&b);ui.paint(g);}
+    assert(std::any_of(ui.hits.begin(),ui.hits.end(),[](auto h){return h.action==Controls::trailStagePreview;}));
+    ui.act(Controls::trailStagePreview);draw();
+    assert(d.proposal && ui.itinerary.nodes.front().keep.size()==1 && ui.itinerary.loadout().size()==3 &&
+           ui.itinerary.depth()==Trail::practical && !ui.pins.monsterSkills.contains(10263));
+    ui.act(Controls::trailHunt);assert(ui.trailView && d.progressPanel && d.progressPanel->draft.file.empty());
+    invoke(D::progressRegion,0);invoke(D::progressAll);invoke(D::applyProgress);draw();
+    assert(!d.progressPanel && ui.trailSettings().regionSelected(0) && !ui.trailAccess().estimated);
+    assert(ui.trailView && ui.stageView && ui.stageSlotIdx==1);
+    invoke(D::leave);assert(ui.inAdvisor() && ui.stageView && ui.stageTierIdx==0);
+    ui.openPage(Controls::openTreeTeam);invoke(D::teamStyle,0);invoke(D::teamTier,0);draw();
+    const auto member=p.teams.members.at(1);
+    const auto goals=ui.pins.counts;
+    invoke(D::pickMember,1);draw();
+    assert(!p.active && p.returnable && d.proposal && ui.itinerary.nodes.front().id==member.id &&
+           member.skills.size()==3 && ui.itinerary.loadout()==member.skills && ui.pins.counts==goals &&
+           ui.itinerary.nodes.front().keep==std::vector<std::wstring>{member.skills[0]} && ui.itinerary.aim.move==member.primary);
+    invoke(D::back);draw();
+    assert(p.active && p.group==TrailPicker::team && p.row==1 && p.teams.tier==0 && p.teams.arch==0);
+    invoke(D::pickGroup,TrailPicker::ranch);draw();invoke(D::progress);
+    assert(d.progressPanel && ui.trailView);invoke(D::back);draw();
+    assert(ui.trailView && !d.progressPanel && p.active && p.group==TrailPicker::ranch);
+    std::filesystem::remove_all(ui.directory);
+    std::cout<<"Tree entry without a profile, search, keyboard selection, resume and explicit tracking OK\n";
+}
+static void testOfflineNavigation(){
+    Controls c;c.offline=true;
+    c.publishFlat();
+    assert(!c.flatMap && !c.flatView);
+    c.tab=Controls::dex;c.query=L"多拉奇";c.trailView=true;
+    c.frozen=std::make_shared<Snapshot>();
+    assert(std::wstring_view(c.treeReturnLabel()).find(L"图鉴")!=std::wstring_view::npos);
+    c.act(Controls::trailReturn);
+    assert(!c.trailView && c.frozen && c.tab==Controls::dex && c.query==L"多拉奇");
+    c.treeIsRoot=c.trailView=true;c.desk.picker.active=true;
+    assert(std::wstring_view(c.treeReturnLabel())==L"关闭合成树");
+    c.act(Controls::trailReturn);
+    assert(!c.trailView && !c.frozen && !c.desk.picker.active && !c.treeIsRoot);
+    c.offline=false;c.trailView=true;c.dismiss(false);
+    assert(c.trailView); // in-game F10 can resume the desk
+}
+int main(int argc,char** argv){
+    const std::string_view suite=argc==2?argv[1]:"";
+    if(suite=="--lineup"){
+        GdiplusStartupInput input;ULONG_PTR token{};
+        if(GdiplusStartup(&token,&input,nullptr)!=Ok)return 1;
+        const auto root=std::filesystem::temp_directory_path()/(L"dqm4-lineup-"+std::to_wstring(GetCurrentProcessId()));
+        assert(std::filesystem::create_directory(root));
+        const CLSID png={0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0,0,0xf8,0x1e,0xf3,0x2e}};
+        testLineup(root,&png);std::filesystem::remove(root);
+        GdiplusShutdown(token);return 0;
+    }
+    if(suite=="--pan"){
+        GdiplusStartupInput input;ULONG_PTR token{};
+        if(GdiplusStartup(&token,&input,nullptr)!=Ok)return 1;
+        testMetalHunter(nullptr,true);
+        GdiplusShutdown(token);
+        return 0;
+    }
+    if(argc>2 || (argc==2 && suite!="--quick" && suite!="--tree" && suite!="--curve"))return 2;
+    testCurveTravel();
+    if(suite=="--curve")return 0;
+    testRosterRegression();
+    testRegionalWildSkills();
+    testTraitData();
+    testOfflineNavigation();
+    testTrail();
+    testParentBudgets();
+    if(argc>1){testMetalHunter();testTrailStock();testPractice();testPlanManagement();}
+    if(suite=="--quick")return 0;
+    if(suite=="--tree"){
+        testSkillAllocation();testCoInheritanceAndCrossGoal();testRankedTrees();
+        GdiplusStartupInput input;ULONG_PTR token{};
+        if(GdiplusStartup(&token,&input,nullptr)!=Ok)return 1;
+        const auto root=std::filesystem::temp_directory_path()/(L"dqm4-tree-"+std::to_wstring(GetCurrentProcessId()));
+        assert(std::filesystem::create_directory(root));
+        testScarceMaterials();testTreeNavigation(root,{},false);testTreeWorkbench(root,{},false);testPartyPoints(root);testTeamBuild(root);testTeamUpgrade();
+        testTeamHome(root);testLineup(root);
+        testFieldActions();
+        std::filesystem::remove(root);
+        GdiplusShutdown(token);
+        return 0;
+    }
+    testBuildFit();
+    testRankedTrees();
     testHunting();
     testParties();
     testShortBuilds();
     testRanchAdvice();
-    testSkillAllocation();
+    testSkillAllocation();testBreedLevels();
     testCoInheritanceAndCrossGoal();
     GdiplusStartupInput input;ULONG_PTR token{};
     if(GdiplusStartup(&token,&input,nullptr)!=Ok)return 1;
@@ -434,6 +1595,10 @@ int main(){
                     {3,"龙",.75f,.4f},{4,"史莱姆",.25f,.5f}};
         c.frozen=s;c.populate();assert(c.ids.size()==4);
         const CLSID png={0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0,0,0xf8,0x1e,0xf3,0x2e}};
+        testMetalHunter(&png);testTrailStock(&png);testPractice(&png);testPlanManagement(&png);
+        testScarceMaterials();testTreeNavigation(root,png);testTreeWorkbench(root,png);testPartyPoints(root,&png);testTeamBuild(root,&png);testTeamUpgrade(&png);
+        testTeamHome(root,&png);testLineup(root,&png);
+        testFieldActions(&png);
         auto render=[&](const wchar_t* path,float scale=1.f){
             Bitmap image(int(Controls::width*scale),int(Controls::height*scale));
             { Graphics g(&image);g.ScaleTransform(scale,scale);c.paint(g); }
@@ -475,6 +1640,16 @@ int main(){
              paintCards(g,arrange(rows,560,200));}
             assert(view.Save(L"build/containers.png",&png)==Ok);
             f.items[0].state=State::collected;rows.clear();field::appendObjects(rows,f,1,false);assert(rows.empty());
+            f.count=2;
+            f.items[0]={6,Kind::pickup,Reward::medal,State::available,.5f,.5f,8};
+            f.items[1]={7,Kind::searchable,Reward::medal,State::available,.2f,.5f,10};
+            field::appendObjects(rows,f,1,false);
+            filterField(rows,Options{},0,false,false);
+            auto markers=arrange(rows,1280,720,{},5,true,true);
+            assert(markers.size()==2 && markers.front().card.icon==L"★" && markers.back().card.icon==L"★");
+            assert(markers.front().card.actor.label.find("拾取")!=std::string::npos);
+            f.items[0].state=f.items[1].state=State::collected;
+            rows.clear();field::appendObjects(rows,f,1,false);assert(rows.empty());
         }
         c.act(Controls::inc,1); c.act(Controls::inc,2);
         assert(c.pins.counts.at(1)==3 && c.pins.counts.at(2)==1);
@@ -484,6 +1659,50 @@ int main(){
         c.act(Controls::dec,1);c.act(Controls::remove,2);
         assert(c.pins.counts.at(1)==2 && !c.pins.counts.contains(2));
         c.act(Controls::settings);render(L"build/settings.png");
+        {
+            auto hasAction=[&](int action){
+                return std::any_of(c.hits.begin(),c.hits.end(),[&](auto h){return h.action==action;});
+            };
+            assert(c.opts.ringMinutes==30 && !c.adjusting() && !hasAction(Controls::ringSlider));
+            c.navigate(VK_DOWN);c.navigate(VK_RIGHT);c.navigate(VK_RETURN);
+            assert(c.adjusting());
+            render(L"build/settings-game.png");
+            assert(hasAction(Controls::curveSlider) && hasAction(Controls::ringSlider));
+            assert(!hasAction(Controls::wikiToggle) && !hasAction(Controls::editTags));
+            for(auto scale:{ringScale,curveScale}){
+                for(int v=0;v<=scale.limit;++v)assert(scale.valueAt(scale.position(v))==v);
+                assert(scale.valueAt(-300)==0 && scale.valueAt(800)==scale.limit);
+            }
+            c.act(Controls::setCurvePct,6);
+            c.act(Controls::setRingMinutes,0);
+            Options saved;saved.load(root/L"display.ini");
+            assert(saved.ringMinutes==0 && saved.curvePct==6 && !c.ringLink.view && !c.flatView);
+            render(L"build/settings-ring.png");
+            c.draggingSlider=Controls::ringSlider;
+            c.previewAdjustment(ringScale.position(13));
+            assert(c.cooldownValue()==13 && c.opts.ringMinutes==0);
+            c.finishAdjustment(false);
+            assert(c.cooldownValue()==0);
+            c.act(Controls::setRingMinutes,7);
+            c.act(Controls::setRingMinutes,31);
+            saved.load(root/L"display.ini");
+            assert(saved.ringMinutes==7 && c.opts.ringMinutes==7);
+            render(L"build/settings-game-small.png",.75f);
+            c.navigate(VK_DOWN);c.navigate(VK_DOWN);c.navigate(VK_RIGHT);
+            assert(c.opts.curvePct==7 && c.opts.ringMinutes==7);
+            c.navigate(VK_DOWN);c.navigate(VK_DOWN);c.navigate(VK_LEFT);
+            assert(c.opts.curvePct==7 && c.opts.ringMinutes==6);
+            c.act(Controls::displayPage);
+            c.act(Controls::reset);
+            saved.load(root/L"display.ini");
+            assert(saved.ringMinutes==6 && saved.curvePct==7);
+            c.act(Controls::gamePage);
+            c.act(Controls::setRingMinutes,30);
+            c.act(Controls::setCurvePct,100);
+            c.act(Controls::displayPage);
+            assert(c.opts.ringMinutes==30 && c.opts.curvePct==100);
+            std::cout<<"Display and game tabs, sliders, keyboard, reset and offline isolation OK\n";
+        }
         {
             field::Card need{{10004,"多拉奇",.25f,.42f,12},true,1,1,0};
             field::Card other{{10003,"史莱姆",.37f,.5f,7},false,0,0,3};
@@ -553,6 +1772,7 @@ int main(){
             c.act(Controls::settings);c.act(Controls::reset);render(L"build/settings.png");
             std::cout<<"Field presets, completion, clutter cap, merging, stability, plant states and tag preferences OK\n";
         }
+        c.navigate(VK_DOWN); // settings tabs
         c.navigate(VK_DOWN);
         c.navigate(VK_RIGHT);
         c.navigate(VK_RETURN);
@@ -566,7 +1786,7 @@ int main(){
         c.act(Controls::reset);o.load(root/L"display.ini");
         assert(o.mode==0 && o.size==1 && o.side==1 && o.opacity==2 && o.list && o.enabled);
         std::ofstream(root/L"display.ini")<<"2 1 0 1 0";
-        o.load(root/L"display.ini");assert(o.enabled && o.mode==2 && !o.list);
+        o.load(root/L"display.ini");assert(o.enabled && o.mode==2 && !o.list && o.ringMinutes==30);
         assert(c.book.load("data"));assert(c.book.entries.size()==580);
         size_t total=0;for(auto& [id,e]:c.book.entries)total+=e.recipes.size();
         assert(total==850);
@@ -852,7 +2072,11 @@ int main(){
             return c.book.entries.at(a).number<c.book.entries.at(b).number;
         }));
         std::cout<<"Independent monster and skill sorting, move costs, keyboard and catalog numbers OK\n";
-        c.previewId=10003;
+        c.query=L"No.084";c.populate();c.previewId=10263;
+        render(L"build/raptile-traits.png");
+        assert(c.art.traitHits.size()==6 && c.art.traitHits[1].second==L"狂战士" &&
+               c.art.traitHits[4].second==L"火之破防大");
+        c.query.clear();c.populate();c.previewId=10003;
         c.selectRow(0);assert(c.locked && c.previewId==10003);
         c.selectRow(0);assert(!c.locked);
         render(L"build/dex.png");
@@ -1017,15 +2241,25 @@ int main(){
         c.act(Controls::routes);
         assert(c.book.plan.steps.size()==1 && c.book.plan.used[10271]==2 && c.book.plan.missing.empty());
         render(L"build/routes.png");
-        assert(c.book.nextAction.starts_with(L"亲代已齐"));
+        assert(c.book.nextAction.starts_with(L"可直接配种"));
+        // Verify inline recipe switching on the Planning/Routes workbench.
+        c.act(Controls::routeTabRecipe,10029);
+        assert(c.routeRecipeOpen && !c.preferenceOpen && !c.trainingOpen);
+        render(L"build/route-recipes-inline.png");
+        c.act(Controls::chooseRouteRecipe,0);
+        assert(c.book.chosen.at(10029)==0);
+        c.act(Controls::chooseRouteRecipe,0);
+        assert(c.book.chosen.empty());
+        c.act(Controls::routeTabTree);
+        assert(!c.routeRecipeOpen && c.treeView);
         {
-            c.act(Controls::nearby);press(140,105);
+            c.act(Controls::nearby);c.act(Controls::showRanch);
             assert(c.inRanch());
             c.ranchQuery=L"#271";c.populate();
             assert(c.ids==std::vector<Species>{10271});
             press(330,217);
             assert(c.book.reserve(10271)==1 && c.book.usable(10271,*s)==1 && s->lookup(10271).owned==2);
-            assert(!c.book.plan.missing.empty() && !c.book.nextAction.starts_with(L"亲代已齐"));
+            assert(!c.book.plan.missing.empty() && !c.book.nextAction.starts_with(L"可直接配种"));
             auto& pair=c.book.entries.at(10029).recipes[1];
             assert(c.book.availability(pair,s.get())==L"还缺 1 只");
             c.act(Controls::routes);c.act(Controls::selectRouteTarget,10029);
@@ -1033,7 +2267,13 @@ int main(){
             render(L"build/ranch-route.png");
             assert(std::count_if(c.hits.begin(),c.hits.end(),[](const Controls::Hit& hit){
                 return hit.action==Controls::jump && hit.id==10271;
-            })==2);
+            })==1);
+            auto branchHit=std::find_if(c.hits.begin(),c.hits.end(),[](auto hit){return hit.action==Controls::openBranch;});
+            assert(branchHit!=c.hits.end());
+            c.act(branchHit->action,branchHit->id);
+            assert(c.selected==10271 && c.inheritedGoal==10029);
+            render(L"build/branch-parent.png");
+            c.act(Controls::back);assert(c.tab==Controls::routes && c.activeRouteMonster()==10029);
             c.act(Controls::inspectRecipe,10029);c.act(Controls::chooseRecipe,1);c.act(Controls::detail);
             auto displayStock=std::make_shared<Snapshot>(*s);
             for(Species id:{10003u,10004u,10010u,10129u,10280u})displayStock->inventory[id]={Record::recruited,2};
@@ -1048,7 +2288,7 @@ int main(){
             s->inventory[10271].owned=1;c.populate();
             assert(c.book.usable(10271,*s)==0 && c.book.reserve(10271)==2);
             s->inventory[10271].owned.reset();c.populate();
-            assert(c.ids.size()==1 && c.book.availability(pair,s.get())==L"牧场记录不全");
+            assert(c.ids.size()==1 && c.book.availability(pair,s.get())==L"未同步库存");
             c.offline=true;render(L"build/ranch-reserved.png");
             press(233,217);press(233,217);assert(c.ids.empty() && c.book.reserves.empty());
             assert(restored.loadReserves(root) && restored.reserves.empty());
@@ -1059,7 +2299,7 @@ int main(){
             }
             std::filesystem::remove(root/L"reserves.txt");
             s->inventory[10271].owned=2;c.offline=false;c.act(Controls::showField);c.act(Controls::routes);
-            assert(c.book.plan.missing.empty() && c.book.nextAction.starts_with(L"亲代已齐"));
+            assert(c.book.plan.missing.empty() && c.book.nextAction.starts_with(L"可直接配种"));
             std::cout<<"Ranch search, reserve changes, repeated parents, unknown stock and persistence OK\n";
         }
         {
@@ -1082,7 +2322,7 @@ int main(){
                 advisorSlime.skills={{L"史莱姆源力",5},{L"爆炸之心",1}};advisorSlime.unspentSp=2;
                 c.book.units.push_back(advisorSlime);
                 c.book.liveRanch=true;
-                press(230,105);assert(c.advisorOpen);
+                c.act(Controls::showAdvisor);assert(c.advisorOpen);
                 render(L"build/ranch-advisor.png");
                 c.act(Controls::showRanch);
                 c.book.liveRanch=false;
@@ -1244,15 +2484,39 @@ int main(){
             c.frozen=s;c.act(Controls::routes);
             std::cout<<"Local profile isolation, auto save sync, individual confirmation, SP ranking and persistence OK\n";
         }
+        // Route lookup must work without adding a wish, and preserve back navigation.
+        {
+            auto wishes=c.pins.counts;
+            c.act(Controls::jump,10029);
+            assert(c.tab==Controls::dex && c.selected==10029 && c.infoMode==Controls::monsterRoute);
+            render(L"build/dex-synthesis-tree.png");
+            auto parent=std::find_if(c.hits.begin(),c.hits.end(),[](const auto& hit){
+                return hit.action==Controls::jump && hit.id!=10029;
+            });
+            assert(parent!=c.hits.end());
+            Species parentId=parent->id;
+            c.act(Controls::jump,parentId);
+            assert(c.selected==parentId && c.infoMode==Controls::monsterRoute && c.pins.counts==wishes);
+            c.act(Controls::back);
+            assert(c.selected==10029 && c.infoMode==Controls::monsterRoute);
+            c.act(Controls::back);
+            c.act(Controls::goals);c.goalsMode=0;c.previewId=10029;
+            render(L"build/planning-synthesis-tree.png");
+            assert(std::any_of(c.hits.begin(),c.hits.end(),[](const auto& hit){return hit.action==Controls::jump && hit.id==10029;}));
+            c.act(Controls::routes);
+            c.routeRecipeOpen=true;
+            c.act(Controls::selectRouteTarget,10029);
+            assert(c.treeView && !c.routeRecipeOpen && c.routeSkillIdx==-1);
+        }
         c.act(Controls::inspectRecipe,10029);c.act(Controls::chooseRecipe,0);
         assert(c.book.chosen.at(10029)==0 && !c.book.plan.missing.empty());
-        assert(c.book.availability(c.book.entries.at(10029).recipes[1],s.get()).starts_with(L"亲代已齐"));
+        assert(c.book.availability(c.book.entries.at(10029).recipes[1],s.get()).starts_with(L"材料已齐"));
         render(L"build/recipes.png");
         c.act(Controls::chooseRecipe,0);c.act(Controls::detail);
         assert(c.tab==Controls::routes && c.book.chosen.empty());
         s->inventory[10271].owned=1;c.populate();assert(!c.book.plan.missing.empty());
         assert(c.book.availability(c.book.entries.at(10029).recipes[1],s.get())==L"还缺 1 只");
-        assert(!c.book.nextAction.starts_with(L"亲代已齐"));
+        assert(!c.book.nextAction.starts_with(L"可直接配种"));
         s->inventory[10029]={Record::recruited,1};c.populate();assert(c.book.plan.steps.empty());
         c.act(Controls::remove,10029);
         for(Species id:{10053u,10088u,10333u,10331u})s->inventory[id]={Record::recruited,1};
@@ -1346,7 +2610,7 @@ int main(){
                 if(!node.inputs.empty())++recipes;
                 if(node.optionalPair())++pairs;
             }
-            assert(random==417 && rewards==7 && pairs==5 && recipes==54);
+            assert(random==419 && rewards==7 && pairs==5 && recipes==54);
             Snapshot stock{};
             field::Pins goals;goals.toggleSkill(L"伟大咒文ＳＰ");
             auto own=[&](const wchar_t* key){
@@ -1451,6 +2715,405 @@ int main(){
         }
         std::filesystem::remove(root/L"route.ini");
         std::cout<<"Chinese catalog, recipes, four ancestors, duplicate parents, allocation and replan OK\n";
+        {
+            // Training planner (metal carry, lock, 3-tier EXP queue, graduation, SP evolution, persistence & UI)
+            auto trainDir=root/L"dqm4-training-test";
+            std::filesystem::create_directories(trainDir);
+            Controls tc;tc.offline=true;tc.directory=trainDir;
+            tc.book.load(L"data");tc.art.load(L"data");
+            tc.book.autoSaveHash=0x1122334455667788ULL;tc.book.activeSlot=1;tc.book.waitingForSave=false;
+            // Species 10132 = 金属猎人 (has 金属猎人 + 1~2次行动), 10001 = 史莱姆
+            auto makeUnit=[](uint32_t uid,Species sp,int lv,int party,int sz=1,std::wstring sk=L"",int skSp=0,int unspent=0){
+                Individual u;u.uid=uid;u.species=sp;u.level=lv;u.party=party;u.size=sz;u.plus=0;u.unspentSp=unspent;u.synced=true;
+                if(!sk.empty())u.skills.push_back({sk,skSp});
+                return u;
+            };
+            tc.book.units={
+                makeUnit(1,10001,15,1,1,L"史莱姆源力",10,0),
+                makeUnit(2,10132,12,2,1,L"大力士",50,0), // 金属猎人 + 魔神斩
+                makeUnit(3,10001,12,3,1,L"火之心",60,40), // Lv.12 + 60+40=100 SP -> auto-detects 火之精髓 ready!
+                makeUnit(4,10001,10,3,1), // Lv.10 ready!
+                makeUnit(5,10001,4,3,1),
+                makeUnit(6,10001,5,3,1),
+                makeUnit(7,10001,6,3,1),
+                makeUnit(8,10001,7,3,1),
+                makeUnit(9,10001,3,3,1),
+                makeUnit(10,10001,2,3,1)
+            };
+            Snapshot snap{};snap.inField=true;
+            snap.inventory[10001]={Record::recruited,9};
+            snap.inventory[10132]={Record::recruited,1};
+            tc.book.refresh(snap,tc.pins,&tc.art.skillCtx);
+            tc.advisor.update(tc.book,tc.art,true,{});
+            tc.trainer.sync(tc.advisor,tc.book,tc.art,tc.pins,trainDir);
+            assert(tc.trainer.initialized && !tc.trainer.carryPool.empty());
+            assert(tc.trainer.carryPool.front().uid==2); // 金属猎人 beats plain 史莱姆
+            // Lock carry #2 and add 8 manual trainees -> 3 front(100%), 4 bench(50%), 1 paddock(25%)
+            tc.trainer.toggleLockCarry(2);
+            for(size_t i=2;i<tc.book.units.size();++i)tc.trainer.addOrUpdateTrainee(tc.book.units[i],tc.art);
+            // Set unit #4 explicitly to Lv.10 goal so it is graduated
+            for(auto& g:tc.trainer.manualTrainees)if(g.uid==4){g.kind=TraineeGoal::goalLevel;g.targetValue=10;}
+            tc.trainer.persist();
+            tc.trainer.sync(tc.advisor,tc.book,tc.art,tc.pins,trainDir);
+            assert(tc.trainer.slotsUsed[0]==4 && tc.trainer.slotsUsed[1]==4);
+            assert(tc.trainer.paddockSlots.size()==1);
+            assert(tc.trainer.totalReady()>=2); // unit #3 (SP 60+40>=100) and unit #4 (Lv.10>=10)
+            // Rotate graduated out -> paddock trainee promotes into active slots
+            int rotated=tc.trainer.rotateGraduated();
+            assert(rotated>=1);
+            tc.trainer.sync(tc.advisor,tc.book,tc.art,tc.pins,trainDir);
+            assert(tc.trainer.paddockSlots.empty());
+            // Persistence reload check + save isolation check
+            TrainingPlanner reloaded;
+            reloaded.sync(tc.advisor,tc.book,tc.art,tc.pins,trainDir);
+            assert(reloaded.lockedCarries.size()==1 && reloaded.lockedCarries.front()==2);
+            tc.book.autoSaveHash=0x9988776655443322ULL;
+            reloaded.sync(tc.advisor,tc.book,tc.art,tc.pins,trainDir);
+            assert(reloaded.lockedCarries.empty() && reloaded.manualTrainees.empty());
+            // UI render test for 代练养成 + picker + paddock + 抓怪 scene
+            tc.book.autoSaveHash=0x1122334455667788ULL;
+            tc.tab=Controls::nearby;tc.advisorOpen=true;tc.trainingView=true;tc.partyView=false;
+            tc.trainer.sync(tc.advisor,tc.book,tc.art,tc.pins,trainDir);
+            Bitmap tbmp(Controls::width,Controls::height,PixelFormat32bppARGB);
+            Graphics tg(&tbmp);
+            tc.paint(tg);
+            tc.act(Controls::trainOpenPicker);tc.paint(tg);
+            tc.act(Controls::trainOpenPaddock);tc.paint(tg);
+            tc.act(Controls::partyToggle);tc.act(Controls::partyScene,2);tc.paint(tg);
+            assert(std::wstring(PartyPlanner::scenes[2])==L"抓怪");
+            {
+                auto beforeRise=tc.frozen;
+                auto inventory=std::make_shared<Snapshot>();
+                for(const auto& [id,entry]:tc.book.entries)
+                    inventory->inventory[id]={Record::recruited,entry.rank=="E"?1:0};
+                tc.frozen=inventory;tc.populate();tc.act(Controls::riseShow);tc.paint(tg);
+                assert(tc.riseView && !tc.rises.empty());
+                assert(tbmp.Save(L"build/ranch-upgrades.png",&png)==Ok);
+                for(const auto& t:tc.rises){
+                    std::set<Species> used;
+                    for(int i=0;i<int(t.nodes.size());++i){
+                        const auto& n=t.nodes[i];
+                        if(n.end==i+1){
+                            assert(tc.book.entries.at(n.id).rank=="E" && used.insert(n.id).second);
+                        }else{
+                            Species a=t.nodes[i+1].id,b=t.nodes[t.nodes[i+1].end].id;
+                            const auto& recipes=tc.book.entries.at(n.id).recipes;
+                            assert(std::any_of(recipes.begin(),recipes.end(),[&](const Recipe& r){return tc.book.matches(r,a,b);}));
+                        }
+                    }
+                }
+                tc.act(Controls::riseTree,0);tc.paint(tg);
+                assert(tc.trailView && tc.itinerary.nodes.size()>=3);
+                const auto material=tc.itinerary.nodes.back().id;
+                tc.act(Controls::trailUpgrades,material);tc.paint(tg);
+                auto& picker=tc.desk.picker;
+                assert(picker.active && picker.group==TrailPicker::upgrades && !picker.paths.empty());
+                for(const auto& result:picker.paths){
+                    bool used=false;
+                    for(int i=1;i<int(result.nodes.size());++i)if(result.nodes[i].end==i+1 && result.nodes[i].id==material)used=true;
+                    assert(used);
+                    for(int i=1;i<int(result.nodes.size());++i)if(result.nodes[i].end>i+1){
+                        auto part=result.branch(i);
+                        assert(part.nodes.front().parent==-1 && !part.nodes.front().depth);
+                        assert(part.upstream.contains(result.nodes[0].id) && part.nodes.front().end==int(part.nodes.size()));
+                        auto assembled=result;
+                        assert(assembled.replaceBranch(i,part) && assembled.samePlan(result));
+                    }
+                    auto steps=result.pairings();
+                    assert(!steps.empty() && steps.size()==result.nodes.size()/2 && steps.back().child==result.nodes[0].id);
+                    std::set<Species> supply;
+                    for(int i=1;i<int(result.nodes.size());++i)if(result.nodes[i].end==i+1)supply.insert(result.nodes[i].id);
+                    std::multiset<Species> available(supply.begin(),supply.end());
+                    for(auto [a,b,target]:steps){
+                        for(auto id:{a,b}){auto it=available.find(id);assert(it!=available.end());available.erase(it);}
+                        available.insert(target);
+                    }
+                    assert(available.size()==1 && *available.begin()==result.nodes.front().id);
+                }
+                assert(tbmp.Save(L"build/tree-material.png",&png)==Ok);
+                {Bitmap view(1366,810);{Graphics g(&view);tc.desk.paint(tc,g,1366,810);}
+                 assert(view.Save(L"build/tree-upgrades.png",&png)==Ok);}
+                tc.desk.invoke(tc,{{},TrailDesk::pickTarget,int(picker.picked()),{}});
+                assert(!picker.active && tc.itinerary.nodes.front().id==picker.picked());
+                tc.act(Controls::trailReturn);tc.act(Controls::trailFind);
+                auto invokePicker=[&](TrailDesk::Command cmd,int index=0){
+                    tc.desk.invoke(tc,{{},cmd,index,{}});tc.paint(tg);
+                };
+                invokePicker(TrailDesk::pickGroup,TrailPicker::ranch);
+                invokePicker(TrailDesk::pickRank,3);
+                {Bitmap view(1366,810);{Graphics g(&view);tc.desk.paint(tc,g,1366,810);}
+                 assert(view.Save(L"build/tree-stock.png",&png)==Ok);}
+                auto cardLink=std::find_if(tc.desk.links.begin(),tc.desk.links.end(),[](auto& l){return l.cmd==TrailDesk::fromMaterial;});
+                assert(cardLink!=tc.desk.links.end());
+                auto box=cardLink->rect;assert(tc.desk.hit(box.x+box.w/2,box.y+box.h/2)==&*cardLink);
+                picker.query=tc.book.name(material);picker.restart();picker.refresh(tc);
+                invokePicker(TrailDesk::fromMaterial,int(material));
+                assert(picker.stockFilter && picker.query.empty() && !picker.rank && !picker.results.empty());
+                invokePicker(TrailDesk::pickGroup,TrailPicker::team);
+                assert(!picker.material && !picker.stockFilter);
+                invokePicker(TrailDesk::pickGroup,TrailPicker::ranch);
+                assert(picker.query==tc.book.name(material) && picker.rank==3);
+                invokePicker(TrailDesk::pickGroup,TrailPicker::upgrades);
+                assert(picker.material==material && picker.stockFilter && !picker.results.empty());
+                invokePicker(TrailDesk::cancelBrowse);
+                assert(picker.group==TrailPicker::ranch && picker.rank==3 && picker.picked()==material &&
+                       picker.query==tc.book.name(material) && !picker.material);
+                auto reserves=tc.book.reserves;tc.book.reserves[material]=1;
+                picker.invalidate();tc.paint(tg);
+                assert(!picker.freeCount(material) && !picker.stockNotes(tc,material).empty());
+                auto blockedLink=std::find_if(tc.desk.links.begin(),tc.desk.links.end(),[&](auto& l){
+                    return l.cmd==TrailDesk::checkStock && l.index==int(material);
+                });
+                assert(blockedLink!=tc.desk.links.end());
+                invokePicker(TrailDesk::checkStock,int(material));assert(picker.picked()==material);
+                invokePicker(TrailDesk::manageRanch,int(material));
+                assert(!tc.trailView && tc.inRanch() && tc.infoMode==Controls::monsterUnits &&
+                       tc.ids.size()==1 && tc.ids.front()==material);
+                assert(tc.ranchAvailable.at(material)<=0);
+                assert(std::none_of(tc.hits.begin(),tc.hits.end(),[&](auto& h){
+                    return h.action==Controls::trailUpgrades && h.id==material;
+                }));
+                tc.act(Controls::back);tc.paint(tg);
+                assert(tc.trailView && picker.active && picker.picked()==material);
+                invokePicker(TrailDesk::freeOnly);assert(picker.onlyFree && !picker.picked());
+                invokePicker(TrailDesk::freeOnly);assert(!picker.onlyFree && picker.picked()==material);
+                invokePicker(TrailDesk::fromMaterial,int(material));
+                assert(picker.results.empty() && picker.materialUnavailable);
+                {Bitmap view(1024,600);{Graphics g(&view);tc.desk.paint(tc,g,1024,600);}
+                 assert(view.Save(L"build/tree-reserved.png",&png)==Ok);}
+                assert(std::any_of(tc.desk.links.begin(),tc.desk.links.end(),[](auto& l){return l.cmd==TrailDesk::clearFind && l.index==2;}));
+                invokePicker(TrailDesk::clearFind,2);
+                assert(!picker.material && !picker.results.empty() && picker.group==TrailPicker::upgrades);
+                for(auto& route:picker.paths)for(int i=1;i<int(route.nodes.size());++i)
+                    if(route.nodes[i].end==i+1)assert(route.nodes[i].id!=material);
+                invokePicker(TrailDesk::cancelBrowse);assert(picker.picked()==material && picker.rank==3);
+                tc.book.reserves=std::move(reserves);
+                invokePicker(TrailDesk::cancelBrowse);assert(!tc.trailView && tc.riseView);
+                tc.act(Controls::partyToggle);
+                tc.frozen=beforeRise;tc.populate();tc.paint(tg);
+            }
+            // Dual-track stage blueprint + SP precursor tracker + metal carry tests
+            {
+                const auto& archs=StageGuide::archetypes();
+                assert(archs.size()==4);
+                for(const auto& arch:archs){
+                    for(int stIdx=0;stIdx<4;++stIdx){
+                        for(const auto& sc:arch.slots){
+                            assert(tc.book.entries.contains(sc.speciesAt(stIdx)));
+                            for(const wchar_t* sk:sc.skillsAt(stIdx))if(sk && *sk)assert(tc.art.talentInfo.contains(sk));
+                            auto plan=StageGuide::loadout(sc,stIdx,tc.art);
+                            assert(!plan.adjusted && plan.wish().size()==3);
+                            assert(plan.move==sc.primaryMove[stIdx] && plan.sp>0 && !plan.explanation.empty());
+                            const auto& stats=tc.art.profiles.at(sc.speciesAt(stIdx));
+                            const auto& move=tc.art.abilities.at(plan.move);
+                            // Flag offensive presets fighting the monster's stronger stat for manual review.
+                            if(move.tags.contains(L"攻击") && plan.skills[1].starts_with(L"智力提升"))
+                                assert(stats.cap[5]>=stats.cap[2]);
+                            if(move.tags.contains(L"攻击") && plan.skills[1].starts_with(L"攻击力提升"))
+                                assert(stats.cap[2]>=stats.cap[5]);
+                        }
+                    }
+                }
+                // Check SP precursor tracking: unit with 攻击力提升１ (20 SP + 10 unspent) -> missing 55 SP for 攻击力提升２
+                Individual preU;
+                preU.uid=99;preU.species=6+Book::offset;preU.party=2;preU.size=1;preU.level=12;
+                preU.unspentSp=10;preU.skills={{L"攻击力提升１",20}};preU.synced=true;
+                tc.book.units.push_back(preU);
+                auto skAsset=StageGuide::trackSkillAsset(L"攻击力提升３",L"属性凹点",tc.book,tc.art);
+                assert(skAsset.state==1 && skAsset.carrierUid==99 && skAsset.precursorTree==L"攻击力提升１");
+                assert(skAsset.requiredSp==85 && skAsset.missingSp==55);
+                // Stage detection across 4 stages
+                Exploration ex;ex.catalog(tc.book);ex.manual=true;
+                assert(StageGuide::detectStage(ex)==0);
+                ex.toggleRegion(2); // 大木地区 -> S2
+                assert(StageGuide::detectStage(ex)==1);
+                ex.toggleRegion(4); // 大树地区 -> S3
+                assert(StageGuide::detectStage(ex)==2);
+                ex.toggleRegion(5); // 魔界 -> S4
+                assert(StageGuide::detectStage(ex)==3);
+                // Blueprint evaluation + dynamic action queue
+                auto ev=StageGuide::evaluate(0,1,ex,tc.book,tc.art);
+                assert(!ev.actions.empty());
+                bool hasTrainSp=false;
+                for(const auto& a:ev.actions)if(a.kind==BlueprintAction::kindTrainSp && a.trainUid==99)hasTrainSp=true;
+                assert(hasTrainSp);
+                // Metal carry recommendations for all 3 tiers
+                for(int t=0;t<3;++t){
+                    auto recs=StageGuide::recommendMetalCarries(t,ex,tc.book,tc.art);
+                    assert(!recs.empty());
+                    for(const auto& r:recs){
+                        assert(tc.book.entries.contains(r.species));
+                        assert(tc.art.talentInfo.contains(r.recSkills[0]));
+                        assert(tc.art.talentInfo.contains(r.recSkills[1]));
+                    }
+                }
+                // UI render (checklist + slot 3-skill view) + one-click train SP + apply + undo
+                tc.act(Controls::stageToggle);tc.paint(tg);
+                tc.act(Controls::stageArch,0);tc.act(Controls::stageTier,0);
+                tc.act(Controls::stageSlot,1);tc.paint(tg);
+                assert(tbmp.Save(L"build/stage-breath.png",&png)==Ok);
+                auto preview=StageGuide::evaluate(0,0,tc.exploration,tc.book,tc.art);
+                assert(preview.slots[1].target==10263 && preview.slots[1].focus.find(L"火之气息")!=std::wstring::npos);
+                assert(preview.slots[1].skills[1].targetName==L"敏捷提升２");
+                assert(preview.slots[1].skills[0].summary.find(L"目标固有")!=std::wstring::npos);
+                const auto beforeStageSkills=tc.pins.monsterSkills;
+                tc.act(Controls::stageApply);
+                const auto recommended=StageGuide::loadout(archs[0].slots[1],0,tc.art).wish();
+                assert(tc.pins.monsterSkills.at(10263)==recommended);
+                tc.act(Controls::undoWish);
+                assert(tc.pins.monsterSkills==beforeStageSkills);
+                tc.act(Controls::stageArch,0);tc.act(Controls::stageTier,1);tc.paint(tg);
+                tc.act(Controls::stageSlot,0);tc.paint(tg);
+                auto pinsBefore=tc.pins.counts;
+                tc.act(Controls::stageApply);
+                assert(tc.pins.counts.size()>pinsBefore.size());
+                assert(tc.pins.hasMonsterSkill(132+Book::offset,L"攻击力提升３"));
+                tc.act(Controls::undoWish);
+                assert(tc.pins.counts==pinsBefore);
+                const Species stageTarget=132+Book::offset;
+                tc.act(Controls::trailStagePreview);
+                assert(tc.trailView && tc.itinerary.nodes.front().id==stageTarget && tc.desk.proposal);
+                assert(tc.pins.counts==pinsBefore && tc.itinerary.nodes.front().keep.size()==1 && tc.itinerary.loadout().size()==3);
+                tc.act(Controls::trailReturn);
+                assert(tc.inAdvisor() && tc.stageView && tc.stageSlotIdx==0 && tc.stageTierIdx==1);
+                tc.act(Controls::stageApplySlot);
+                assert(tc.inAdvisor() && tc.stageView && tc.trailView && tc.itinerary.nodes.front().id==stageTarget);
+                assert(tc.pins.hasMonsterSkill(stageTarget,L"攻击力提升３"));
+                tc.act(Controls::trailReturn);tc.paint(tg);
+                assert(tc.stageSlotIdx==0 && tc.stageTierIdx==1 && tc.stageRightMode==1);
+                assert(tbmp.Save(L"build/slot-plan.png",&png)==Ok);
+                tc.act(Controls::trailOpen,stageTarget);tc.paint(tg);
+                assert(tc.trailView && tc.itinerary.nodes.size()>=3);
+                assert(tbmp.Save(L"build/full-trail.png",&png)==Ok);
+                auto& desk=tc.desk;
+                auto invoke=[&](TrailDesk::Command cmd,int index=0,std::wstring key=L""){
+                    desk.invoke(tc,{{},cmd,index,key});tc.paint(tg);
+                };
+                invoke(TrailDesk::fold);assert(desk.visible.size()==1);
+                invoke(TrailDesk::locate,2);
+                assert(desk.visible.size()>=3 && tc.itinerary.focus==2);
+                auto pickedId=tc.itinerary.nodes[2].id;
+                auto card=desk.card(2);
+                invoke(TrailDesk::section,1);
+                assert(desk.page.tab==1 && tc.trailView && tc.stageView);
+                invoke(TrailDesk::skill,0,L"攻击力提升３");
+                assert(std::any_of(desk.links.begin(),desk.links.end(),[](auto& l){return l.key==L"攻击力提升２";}));
+                invoke(TrailDesk::skill,0,L"攻击力提升２");
+                invoke(TrailDesk::back);assert(desk.page.talent==L"攻击力提升３");
+                invoke(TrailDesk::back);assert(desk.page.talent.empty() && desk.page.tab==1);
+                invoke(TrailDesk::section,3);invoke(TrailDesk::inspect,int(stageTarget));
+                assert(desk.page.other==stageTarget);
+                invoke(TrailDesk::back);assert(!desk.page.other && desk.page.tab==3);
+                invoke(TrailDesk::section,4);
+                assert(desk.card(2).x==card.x && desk.card(2).y==card.y);
+                assert(tc.trailView && tc.itinerary.focus==2 && tc.itinerary.nodes[2].id==pickedId);
+                tc.act(Controls::trailPick,1);tc.act(Controls::trailPin);
+                assert(tc.trailFixed && tc.storedTrail.anchor==1 && !tc.trailError);
+                tc.act(Controls::trailRoot);
+                auto originalGoals=tc.pins.monsterSkills;
+                tc.act(Controls::trailSolo);tc.paint(tg);
+                assert(tc.trailTrial==1 && !tc.trailFixed && tc.itinerary.nodes.front().keep.size()==3);
+                tc.act(Controls::trailSolo);tc.paint(tg);
+                assert(tc.trailTrial==2 && tc.itinerary.nodes.front().keep.empty());
+                tc.act(Controls::trailPin);assert(tc.storedTrail.anchor==1 && tc.pins.monsterSkills==originalGoals);
+                tc.act(Controls::trailSaved);tc.act(Controls::trailPick,1);
+                auto oldHash=tc.book.autoSaveHash;
+                auto pinnedSize=tc.itinerary.nodes.size();
+                tc.book.waitingForSave=true;tc.syncTrail();
+                assert(tc.trailPath.empty() && tc.itinerary.nodes.empty() && tc.storedTrail.nodes.empty());
+                tc.book.waitingForSave=false;
+                tc.book.autoSaveHash=0x9876;tc.syncTrail();
+                assert(tc.storedTrail.nodes.empty() && tc.itinerary.nodes.empty() && !tc.trailView);
+                tc.book.autoSaveHash=oldHash;tc.syncTrail();
+                assert(tc.storedTrail.anchor==1 && tc.storedTrail.nodes.size()==pinnedSize);
+                tc.act(Controls::trailSaved);
+                auto blockedTmp=tc.trailPath;blockedTmp+=L".tmp";
+                assert(std::filesystem::create_directory(blockedTmp));
+                tc.act(Controls::trailPin);
+                assert(tc.trailError && tc.trailFixed && tc.storedTrail.anchor==1);
+                tc.act(Controls::trailRoot);tc.act(Controls::trailPin);
+                assert(tc.trailError && tc.storedTrail.anchor==1 && tc.itinerary.anchor==1);
+                assert(std::filesystem::remove(blockedTmp));
+                tc.act(Controls::trailSaved);tc.act(Controls::trailPin);tc.act(Controls::trailReturn);tc.paint(tg);
+                assert(tc.storedTrail.nodes.empty() && !tc.trailView);
+                Trail decoded;
+                assert(decoded.load(tc.trailPath,tc.book) && decoded.nodes.empty());
+                std::ofstream(tc.trailPath)<<"TRAIL1 4 0 0 0 0 0\n10132 -1 0 a b 0\n10132 0 0 a b 0\n10132 0 0 a b 0\n10132 1 0 a b 0\n";
+                assert(!decoded.load(tc.trailPath,tc.book));
+                std::ofstream(tc.trailPath)<<"TRAIL1 0 0 0 0 0 0 trailing";
+                assert(!decoded.load(tc.trailPath,tc.book));
+                tc.act(Controls::planMonster,stageTarget);tc.paint(tg);
+                assert(tc.tab==Controls::routes && tc.routeTarget==stageTarget && tc.routeSkillIdx==-1 && tc.treeView);
+                const auto& branches=tc.book.branchNeeds.at(tc.book.plan.actions.size()-1);
+                assert(branches[0].size()==1 && branches[1].size()==1);
+                assert(branches[0][0].carry==L"攻击力提升２" && branches[0][0].firstSp==85);
+                assert(branches[1][0].carry==L"ＨＰ提升１" && branches[1][0].firstSp==100);
+                for(int side=0;side<2;++side){
+                    const auto& task=branches[side].front();
+                    assert(task.random && !task.generations && !task.formula.empty());
+                    assert(tc.book.goalRoutes.at(tc.routeTarget).at(task.target).sources.at(task.skill).missing==1);
+                    auto link=std::find_if(tc.hits.begin(),tc.hits.end(),[&](auto h){
+                        return h.rect.x>450 && h.action==Controls::findPlace && h.id==task.donor;
+                    });
+                    assert(link!=tc.hits.end());
+                    if(side==0){
+                        tc.hover=int(link-tc.hits.begin());tc.paint(tg);
+                        assert(tbmp.Save(L"build/branch-training.png",&png)==Ok);
+                        tc.hover=-1;tc.paint(tg);
+                    }
+                }
+                const auto& sword=tc.book.skillRoutes.at(L"剑术").sources.at(L"剑术");
+                assert(sword.innate==1 && !sword.missing && sword.picks.empty());
+                for(const auto& key:tc.pins.monsterSkills.at(tc.routeTarget)){
+                    assert(std::any_of(tc.routeRowMap.begin(),tc.routeRowMap.end(),[&](size_t idx){
+                        return tc.book.lineGroup.at(idx)==L"S:"+key;
+                    }));
+                }
+                {
+                    const auto parent=tc.book.entries.at(tc.routeTarget).recipes.front().parents.front();
+                    auto carrier=makeUnit(155,parent,17,3,1,L"攻击力提升２",135);
+                    carrier.skills.push_back({L"火之心",12});
+                    carrier.skills.push_back({L"ＨＰ提升１",75});
+                    tc.book.units.push_back(carrier);
+                    auto old=tc.frozen;
+                    auto fixture=std::make_shared<Snapshot>();
+                    fixture->inventory[parent]={Record::recruited,1};
+                    tc.frozen=fixture;tc.book.dirty=true;tc.populate();tc.paint(tg);
+                    assert(tc.book.parentIds.at({tc.routeTarget,parent}).front()==155);
+                    auto hit=std::find_if(tc.hits.begin(),tc.hits.end(),[&](auto h){return h.action==Controls::jump && h.id==parent;});
+                    assert(hit!=tc.hits.end());
+                    assert(tbmp.Save(L"build/inheritance-plan.png",&png)==Ok);
+                    tc.hover=int(hit-tc.hits.begin());tc.paint(tg);
+                    assert(tbmp.Save(L"build/parent-skills.png",&png)==Ok);
+                    tc.hover=-1;tc.frozen=old;tc.book.units.pop_back();tc.book.dirty=true;tc.populate();tc.paint(tg);
+                }
+                auto skillHit=std::find_if(tc.hits.begin(),tc.hits.end(),[](auto hit){return hit.action==Controls::planSkill;});
+                assert(skillHit!=tc.hits.end());
+                tc.act(skillHit->action,skillHit->id);tc.paint(tg);
+                assert(tc.isRouteSkillActive() && !tc.routeRowMap.empty());
+                assert(tbmp.Save(L"build/slot-skill.png",&png)==Ok);
+                tc.act(Controls::selectRouteTarget,tc.routeTarget);
+                assert(!tc.isRouteSkillActive() && tc.activeRouteMonster()==10132);
+                tc.act(Controls::back);
+                assert(tc.inAdvisor());
+                tc.act(Controls::undoWish);
+                // Send precursor carrier #99 directly to TrainingPlanner with goalSp
+                tc.act(Controls::stageTrainSkill,1); // slot 0, skill 1 (攻击力提升３ -> precursor 攻击力提升１)
+                assert(tc.trainingView);
+                bool queued99=false;
+                for(const auto& g:tc.trainer.manualTrainees)
+                    if(g.uid==99 && g.kind==TraineeGoal::goalSp && g.skillTree==L"攻击力提升１" && g.targetValue==85)queued99=true;
+                assert(queued99);
+                // Training guide UI render + add EXP carry
+                tc.act(Controls::trainToggle);tc.act(Controls::trainOpenGuide);tc.paint(tg);
+                tc.act(Controls::trainGuideWish,0);
+                assert(tc.pins.counts.size()>pinsBefore.size());
+                tc.act(Controls::undoWish);
+                assert(tc.pins.counts==pinsBefore);
+            }
+            std::filesystem::remove_all(trainDir);
+            std::cout<<"Training planner, metal carry, stage builds, 3-tier EXP queue, graduation, persistence and scout scene OK\n";
+        }
         std::filesystem::remove(root/L"display.ini");std::filesystem::remove(root/L"targets.txt");std::filesystem::remove(root);
     }
     GdiplusShutdown(token);std::cout<<"Controls, persistence, reset and rendering OK\n";

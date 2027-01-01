@@ -5,6 +5,7 @@ __pycache__/
 *.pyc
 *.user
 *.exe
+*.exe.previous
 *.dll
 *.obj
 *.pdb
