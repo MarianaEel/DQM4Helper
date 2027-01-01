@@ -1,5 +1,6 @@
 #pragma once
 #include "ranch.hpp"
+#include "parent_points.hpp"
 #include <tuple>
 
 namespace hud {
@@ -12,7 +13,7 @@ struct SkillPick {
     bool parent, shared=false;
 };
 struct SkillSupply {
-    int missing=0, expanded=0, onTarget=0;
+    int missing=0, expanded=0, onTarget=0, innate=0;
     std::vector<SkillPick> picks;
     int confirmed()const{
         return int(std::count_if(picks.begin(),picks.end(),[](const auto& p){return p.uid!=0;}));
@@ -28,14 +29,28 @@ struct SkillRoute {
     std::vector<std::wstring> steps;
     int requested=0;
     std::wstring nextTraining;
+    struct Joint {
+        std::wstring input;
+        int total=0,goal=0;
+        std::array<uint32_t,2> uid{};
+        std::array<int,2> target{};
+        bool known=false;
+        int gap()const{return std::max(0,goal-total);}
+        std::wstring progress()const{
+            return L"双亲 "+std::to_wstring(total)+L"/"+std::to_wstring(goal)+L" SP"+
+                (gap()?L" · 差 "+std::to_wstring(gap()):L" · 已够");
+        }
+    };
+    std::map<std::wstring,Joint> joint;
     std::wstring summary()const{
-        int ready=0,pending=0,missing=0;
+        int ready=0,pending=0,missing=0,innate=0;
         for(const auto& [key,row]:sources){
-            ready+=row.confirmed()+row.onTarget;
+            ready+=row.confirmed()+row.onTarget;innate+=row.innate;
             pending+=row.pending();
             missing+=row.missing;
         }
-        return L"已确认 "+std::to_wstring(ready)+L"    待核技能 "+std::to_wstring(pending)+L"    还缺 "+std::to_wstring(missing);
+        if(innate)return L"目标自带 "+std::to_wstring(innate)+L"   待核 "+std::to_wstring(pending)+L"   还缺 "+std::to_wstring(missing);
+        return L"已确认 "+std::to_wstring(ready)+L"    未确认 "+std::to_wstring(pending)+L"    还缺 "+std::to_wstring(missing);
     }
 };
 
@@ -50,7 +65,7 @@ struct TargetRoster {
     };
     std::map<Species,Status> bySpecies;
     std::set<uint32_t> retained;
-    static bool protectedUnit(const Individual& u){return u.reserved || u.party==1;}
+    static bool protectedUnit(const Individual& u){return u.protectedParent();}
     TargetRoster(const RanchProfile& ranch,const Snapshot& s,const field::Pins& pins){
         if(!ranch.hasProfile() || ranch.waitingForSave)return;
         std::map<Species,std::vector<const Individual*>> targets;
@@ -114,7 +129,8 @@ struct SkillPool {
     std::map<uint32_t,std::set<std::wstring>> usedSkills;
 
     SkillPool(const RanchProfile& ranch,const Snapshot& s,const TargetRoster& selected,
-              const std::map<Species,int>& used,const ParentStock& parentsByGoal)
+              const std::map<Species,int>& used,const ParentStock& parentsByGoal,
+              const std::map<uint32_t,Species>& upgrades={})
               :parents(parentsByGoal),roster(selected),taken(selected.retained){
         for(const auto& [id,row]:s.inventory){
             const int n=row.owned.value_or(0);
@@ -126,7 +142,10 @@ struct SkillPool {
         for(const auto& u:ranch.units){
             if(!u.uid || s.lookup(u.species).owned.value_or(0)<=0)continue;
             --unknown[u.species];
-            if(!TargetRoster::protectedUnit(u))for(const auto& skill:u.skills)carriers[skill.name].push_back(&u);
+            if(upgrades.contains(u.uid) && u.needsConsent() && taken.insert(u.uid).second){
+                ownerGoal[u.uid]=upgrades.at(u.uid);parentUnits.insert(u.uid);
+            }else if(TargetRoster::protectedUnit(u))continue;
+            for(const auto& skill:u.skills)carriers[skill.name].push_back(&u);
         }
     }
     int take(Species goal,const std::wstring& key,int count,SkillSupply& supply,
@@ -146,8 +165,9 @@ struct SkillPool {
             });
             for(auto u:reusable){
                 if(!count)break;
+                bool sharedSkill=!usedSkills[u->uid].empty();
                 usedSkills[u->uid].insert(key);
-                supply.picks.push_back({u->species,goal,u->uid,u->skillSp(key),1,parentUnits.contains(u->uid),true});
+                supply.picks.push_back({u->species,goal,u->uid,u->skillSp(key),1,parentUnits.contains(u->uid),sharedSkill});
                 --count;
             }
         }

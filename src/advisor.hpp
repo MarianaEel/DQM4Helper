@@ -1,6 +1,7 @@
 #pragma once
 #include "bestiary.hpp"
 #include "hunting.hpp"
+#include <string_view>
 #include <tuple>
 
 namespace hud {
@@ -52,6 +53,85 @@ inline auto ranchAdvice(const RanchProfile& ranch,const Profiles& art){
 }
 
 namespace hud {
+// Match a stat investment to the action we actually intend to use. An element,
+// a target count and the presence of other spells in a tree do not imply scaling.
+struct MoveFit {
+    enum class Stat { neutral, wisdom, attack, mp, agility };
+    static Stat scaling(const Profiles::Ability& a){
+        if(a.kind==L"吐息" || a.description.find(L"等级越高")!=std::wstring::npos ||
+           a.description.find(L"固定伤害")!=std::wstring::npos)return Stat::neutral;
+        if(a.description.find(L"MP 越多")!=std::wstring::npos)return Stat::mp;
+        if(a.description.find(L"敏捷越高")!=std::wstring::npos)return Stat::agility;
+        if(a.kind==L"咒文" && (a.tags.contains(L"攻击") ||
+              a.description.find(L"智力越高")!=std::wstring::npos))return Stat::wisdom;
+        if((a.kind==L"斩击" || a.kind==L"打击") && a.tags.contains(L"攻击"))return Stat::attack;
+        return Stat::neutral;
+    }
+    static Stat investment(std::wstring_view tree,std::wstring_view node={}){
+        if(tree.starts_with(L"智力提升") || node.starts_with(L"智力+"))return Stat::wisdom;
+        if(tree.starts_with(L"攻击力提升") || node.starts_with(L"攻击力+"))return Stat::attack;
+        return Stat::neutral;
+    }
+    static bool accepts(Stat primary,std::wstring_view tree,std::wstring_view node={}){
+        const auto stat=investment(tree,node);
+        return stat==Stat::neutral || stat==primary;
+    }
+    // Heuristic weights for the lineup comparison, not damage multipliers.
+    // The training checklist uses this same test for the Lv.20 unlock.
+    static int traitBenefit(const Profiles::Ability& a,const std::wstring& trait){
+        if(trait==L"2次行动")return 26;
+        if(trait==L"2~3次行动")return 30;
+        if(trait==L"1~2次行动" || trait==L"1~3次行动")return 10;
+        if(trait==L"恢复秘诀" && a.tags.contains(L"回血"))return 30;
+        if(trait.starts_with(L"会心率提升") && scaling(a)==Stat::attack)return 12;
+        for(auto end:{L"之秘诀",L"之破防大",L"秘诀",L"破防大"})if(trait.ends_with(end)){
+            auto element=trait.substr(0,trait.size()-wcslen(end));
+            if(element==L"黑暗")element=L"暗";
+            if(!element.empty() && a.description.find(element+L"属性")!=std::wstring::npos)
+                return trait.ends_with(L"秘诀")?32:23;
+            break;
+        }
+        return 0;
+    }
+    // A manually edited or previously pinned build has no declared primary move.
+    // Explain only its known group attacks, without assuming a player's intended role.
+    static std::wstring groupHint(const Profiles& art,const std::vector<std::wstring>& trees){
+        bool wisdom=false,attack=false;
+        for(const auto& tree:trees){
+            wisdom|=investment(tree)==Stat::wisdom;
+            attack|=investment(tree)==Stat::attack;
+        }
+        if(!wisdom && !attack)return {};
+        std::wstring singleWisdom,singleAttack,example;
+        for(const auto& tree:trees){
+            auto t=art.talentInfo.find(tree);
+            if(t==art.talentInfo.end())continue;
+            for(const auto& step:t->second.steps){
+                auto it=art.abilities.find(step.effect);
+                if(it==art.abilities.end())continue;
+                const auto& a=it->second;
+                if(!a.tags.contains(L"攻击") || a.tags.contains(L"被动") ||
+                   a.tags.contains(L"下回合") || a.cost==L"全部 MP")continue;
+                const auto scale=scaling(a);
+                if(a.target==L"敌方全体"){
+                    if(example.empty())example=step.effect;
+                    if(scale==Stat::wisdom)wisdom=false;
+                    if(scale==Stat::attack)attack=false;
+                }else if(a.target==L"敌方单体"){
+                    if(scale==Stat::wisdom && singleWisdom.empty())singleWisdom=step.effect;
+                    if(scale==Stat::attack && singleAttack.empty())singleAttack=step.effect;
+                }
+            }
+        }
+        if(example.empty() || (!wisdom && !attack))return {};
+        const std::wstring stat=wisdom && attack?L"智力和攻击力":wisdom?L"智力":L"攻击力";
+        const auto& single=wisdom?singleWisdom:singleAttack;
+        if(!(wisdom && attack) && !single.empty())
+            return stat+L"能增强单体「"+single+L"」，不能提高这套配招的群攻伤害。";
+        return stat+L"不能提高「"+example+L"」等群攻的伤害。";
+    }
+};
+
 struct BuildMove {
     std::wstring tree,move,trait;
     int goal=0,need=0,role=0,value=0;
@@ -64,6 +144,7 @@ struct RanchBuild {
     std::wstring carry;
     std::map<Species,std::wstring> spots;
     bool estimated=false;
+    int materialCost=0;
     int catches()const{return int(std::count_if(stock.begin(),stock.end(),[](auto& u){return !u.uid;}));}
     std::map<Species,int> hunt()const{
         std::map<Species,int> n;
@@ -83,7 +164,7 @@ struct RanchBuild {
 
 // Score actual teachable nodes. Caps are a small tie-breaker, never current stats.
 inline BuildMove rateMove(const Profiles::Stats& st,const Profiles::Ability& a,
-                         const Profiles::Milestone& step,const LearnedSkill& skill,bool large){
+                         const Profiles::Milestone& step,const LearnedSkill& skill,bool large,int level=Profiles::matureLevel){
     auto has=[&](const wchar_t* t){return a.tags.contains(t);};
     if(has(L"被动") || has(L"下回合") || a.cost==L"全部 MP")return {};
     int role=-1,quality=0;
@@ -98,23 +179,26 @@ inline BuildMove rateMove(const Profiles::Stats& st,const Profiles::Ability& a,
     else return {};
     const auto& desc=a.description;
     auto mentions=[&](const std::wstring& word){return desc.find(word)!=std::wstring::npos;};
-    quality+=mentions(L"威力极大")?16:mentions(L"威力大")?12:mentions(L"威力中")?7:0;
-    const bool magic=a.kind==L"咒文",physical=a.kind==L"斩击" || a.kind==L"打击";
-    quality+=st.cap[magic?5:physical?2:4]/90;
+    quality+=mentions(L"威力极大")?16:mentions(L"威力特大")?14:mentions(L"威力大")?12:mentions(L"威力中")?7:0;
+    const auto scaling=MoveFit::scaling(a);
+    const bool magic=scaling==MoveFit::Stat::wisdom,physical=scaling==MoveFit::Stat::attack;
+    // Initiative is the neutral tiebreaker. It is not a multiplier for breath damage.
+    quality+=st.cap[magic?5:physical?2:scaling==MoveFit::Stat::mp?1:4]/90;
     if(a.fixedMp()<=5)quality+=4;
     std::wstring synergy;
     for(int j=0;j<(large?6:3);++j){
         const auto& t=st.traits[j];
-        if(t.empty())continue;
-        if((role==0 && (t==L"恢复秘诀" || t==L"医术师" || t==L"神圣疗愈" || t==L"款待")) ||
+        if(t.empty() || !Profiles::unlocked(j,level))continue;
+        if((role==0 && t==L"恢复秘诀") ||
            (physical && (t.starts_with(L"会心率提升") || t==L"突发巴依奇尔托")) ||
            (magic && t==L"突发因忒")){
             synergy=t;break;
         }
         if(role!=1 && role!=2)continue;
-        for(auto end:{L"之秘诀",L"秘诀",L"破防大"}){
+        for(auto end:{L"之秘诀",L"秘诀",L"之破防大",L"破防大"}){
             if(!t.ends_with(end))continue;
             auto element=t.substr(0,t.size()-wcslen(end));
+            if(element==L"黑暗")element=L"暗";
             if(!element.empty() && mentions(element+L"属性")){synergy=t;break;}
         }
         if(!synergy.empty())break;
@@ -167,7 +251,7 @@ struct BuildAdvisor {
         for(const auto& u:snapshot){
             if(!u.uid || !u.synced || !book.entries.contains(u.species) || !seen.insert(u.uid).second)continue;
             ++counts[u.species];
-            if(!u.reserved && (u.party==2 || u.party==3) && u.level>0)pools[u.species].push_back(&u);
+            if(!u.protectedParent() && u.party && u.level>0)pools[u.species].push_back(&u);
             auto b=evaluate(art,u.species,0,{&u});
             if(u.size==1 || u.size==2){
                 if(!b.moves.empty() && !b.gap())partyPool.push_back(b);
@@ -179,7 +263,7 @@ struct BuildAdvisor {
             if(b.moves.empty())continue;
             direct.push_back(std::move(b));
         }
-        for(auto& b:direct)offer(std::move(b));
+        for(auto& b:direct)offer(book,std::move(b));
         // A quota covers both explicit UID reserves and species reservations.
         std::map<std::string,std::vector<const Individual*>> families;
         for(auto& [id,pool]:pools){
@@ -202,7 +286,7 @@ struct BuildAdvisor {
                 u.skills={{art.innateSkill.at(id),0}};
                 if(!i && !counts[id]){
                     auto b=evaluate(art,id,0,{&u});
-                    if(!b.moves.empty())offer(std::move(b));
+                    if(!b.moves.empty())offer(book,std::move(b));
                 }
                 if(extra || !access.breeding || int(pools[id].size())>=2)continue;
                 pools[id].push_back(&u);
@@ -220,8 +304,9 @@ struct BuildAdvisor {
         };
         if(access.breeding){
             for(auto& [family,pool]:families){
-                std::sort(pool.begin(),pool.end(),[](auto x,auto y){
-                    return std::tuple{-x->level,x->party,x->uid}<std::tuple{-y->level,y->party,y->uid};
+                std::sort(pool.begin(),pool.end(),[&](auto x,auto y){
+                    auto rank=[&](auto u){return std::tuple{book.materialPenalty(u->species,u->uid!=0),-u->level,u->party,u->uid};};
+                    return rank(x)<rank(y);
                 });
                 if(pool.size()>8)pool.resize(8);
             }
@@ -234,7 +319,7 @@ struct BuildAdvisor {
                     if(a==b || (!a->uid && !b->uid && access.limit<2))continue;
                     auto& ways=first[id];
                     if(ways.size()<8)ways.push_back({a,b});
-                    if(justified({a,b}))offer(evaluate(art,id,0,{a,b}));
+                    if(justified({a,b}))offer(book,evaluate(art,id,0,{a,b}));
                 }
             }
             for(const auto& [id,e]:book.entries)for(const auto& r:e.recipes){
@@ -243,7 +328,7 @@ struct BuildAdvisor {
                     auto it=first.find(mid);
                     if(mid==id || it==first.end())return;
                     for(auto [a,b]:it->second)for(auto c:others){
-                        if(c!=a && c!=b && justified({a,b,c}))offer(evaluate(art,id,mid,{a,b,c}));
+                        if(c!=a && c!=b && justified({a,b,c}))offer(book,evaluate(art,id,mid,{a,b,c}));
                     }
                 };
                 if(r.parents.size()==2){
@@ -289,13 +374,16 @@ private:
     static bool supported(const Recipe& r){
         return r.condition.empty() && (r.parents.size()==2 || (r.parents.size()==1 && !r.b.empty()));
     }
-    void offer(RanchBuild b){
+    void offer(const Book& book,RanchBuild b){
         if(b.moves.empty())return;
         int catches=b.catches();
         if(catches>access.limit)return;
-        for(auto& u:b.stock)if(!u.uid)b.spots[u.species]=access.places.at(u.species);
+        for(auto& u:b.stock){
+            if(!u.uid)b.spots[u.species]=access.places.at(u.species);
+            if(b.depth() || !u.uid)b.materialCost+=book.materialPenalty(u.species,u.uid!=0);
+        }
         b.estimated=catches && access.estimated;
-        b.score=b.strength+(mainPower[b.role()]?0:14)-(catches?5*catches:std::min(30,b.gap()))-b.levels;
+        b.score=b.strength+(mainPower[b.role()]?0:14)-(catches?5*catches:std::min(30,b.gap()))-b.levels-b.materialCost;
         if((b.depth() || catches) && std::all_of(b.stock.begin(),b.stock.end(),[](const auto& u){return !u.uid || u.size==1;})){
             auto key=std::pair{b.target,b.depth()+3*catches};
             auto [it,added]=bredBest.try_emplace(key,int(partyPool.size()));
@@ -350,7 +438,10 @@ private:
                         nodes.push_back({name,node.effect,{},node.sp,std::max(0,node.sp-sp),5,3});
                     continue;
                 }
-                auto m=rateMove(stats->second,a->second,node,{name,sp},!bred && unit.size==2);
+                // Planned offspring and catches use the mature profile. Only credit
+                // an existing monster for traits it has already unlocked.
+                auto m=rateMove(stats->second,a->second,node,{name,sp},!bred && unit.size==2,
+                                bred || !unit.uid?Profiles::matureLevel:unit.level);
                 if(!bred && unit.party==1 && m.value && m.role<3){
                     if(!m.need)mainPower[m.role]=std::max(mainPower[m.role],m.value);
                     if(unit.unspentSp>=0)mainGap[m.role]=std::min(mainGap[m.role],std::max(0,m.need-unit.unspentSp));
@@ -360,18 +451,27 @@ private:
             for(const auto& move:nodes)options.push_back(&move);
         }
         if(!bred)cacheTarget=0;
+        const auto native=art.innateSkill.find(id);
+        auto groupBreath=[&](const BuildMove& m){
+            return m.role==1 && art.abilities.at(m.move).kind==L"吐息";
+        };
+        const bool favorBreath=stats->second.cap[5]<stats->second.cap[2] && native!=art.innateSkill.end() &&
+            std::any_of(options.begin(),options.end(),[&](auto m){return m->tree==native->second && groupBreath(*m);});
         auto utility=[&](const BuildMove& m){
             const int shortage=bred || !unit.uid?m.need:std::max(0,m.need-unit.unspentSp);
-            return m.value-std::min(32,shortage/2)-m.goal/12-(m.role==5?m.goal/5:0)
+            const bool breath=favorBreath && groupBreath(m);
+            return m.value+(breath?12:0)-std::min(32,shortage/2)-m.goal/12-(m.role==5?m.goal/5:0)
                 -(!bred && unit.uid && m.need && shortage>0?14:0);
         };
         std::stable_sort(options.begin(),options.end(),[&](auto x,auto y){return utility(*x)>utility(*y);});
         auto core=std::find_if(options.begin(),options.end(),[&](auto m){return m->role<(immediate?5:3);});
         if(core==options.end())return {};
         b.moves.push_back(**core);b.sp=(*core)->need;b.strength=(*core)->value;
+        const auto primary=MoveFit::scaling(art.abilities.at((*core)->move));
         for(auto option:options){
             const auto& m=*option;
             if(b.moves.size()==3)break;
+            if(!MoveFit::accepts(primary,m.tree,m.move))continue;
             if(m.need>30 || (!bred && unit.uid && unit.unspentSp<0 && m.need))continue;
             if(std::any_of(b.moves.begin(),b.moves.end(),[&](auto& x){return x.tree==m.tree || x.role==m.role;}))continue;
             if(!bred && b.sp<=unit.unspentSp && b.sp+m.need>unit.unspentSp)continue;
