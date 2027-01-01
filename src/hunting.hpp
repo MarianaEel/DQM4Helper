@@ -6,6 +6,38 @@ struct HuntAccess {
     std::map<Species,std::wstring> places;
     bool breeding=true,estimated=false;
     int limit=0;
+    // Only the full tree needs inaccessible records. Keep these separate from
+    // places so a hint can never be spent as an available parent.
+    struct Hint {
+        enum State { open, limited, timeWindow, story, zone, unconfirmed };
+        State state=unconfirmed;
+        std::wstring place,condition;
+        bool operator==(const Hint&)const=default;
+        bool available()const{return state==open || state==limited;}
+        std::wstring label(bool rare)const{
+            if(state==unconfirmed)return L"地点待确认";
+            if(state==zone)return L"后续可抓";
+            if(state==story)return L"剧情未达";
+            if(state==timeWindow)return L"仅"+condition;
+            if(rare)return L"稀有可抓";
+            if(state==limited && (condition==L"白天" || condition==L"夜晚"))return L"仅"+condition;
+            return state==limited?L"条件可抓":L"可直抓";
+        }
+    };
+    std::map<Species,Hint> hints;
+    // The shortest open location may have the wrong random talent pool.
+    std::vector<std::wstring> metalSlimePlaces;
+    std::wstring placeFor(Species id,const std::vector<std::wstring>& keep)const{
+        auto it=places.find(id);
+        if(it==places.end())return {};
+        if(id!=WildSkill::metalSlime || keep.empty())return it->second;
+        auto matches=[&](const std::wstring& place){
+            return std::all_of(keep.begin(),keep.end(),[&](const auto& k){return WildSkill::possible(id,k,place);});
+        };
+        if(matches(it->second))return it->second;
+        for(const auto& place:metalSlimePlaces)if(matches(place))return place;
+        return {};
+    }
     bool operator==(const HuntAccess&)const=default;
 };
 
@@ -19,8 +51,8 @@ struct Exploration {
     int slot=0,time=0,limit=2,page=0;
     bool breeding=false,logCleared=false,manual=false,error=false;
     static constexpr const wchar_t* times[]={L"时段不限",L"白天",L"夜晚"};
-    static constexpr const wchar_t* regions[]={L"枯木地区",L"原木地区",L"树冰地区",L"大树地区",L"大木地区",L"魔界"};
-    static constexpr const wchar_t* regionShort[]={L"枯木",L"原木",L"树冰",L"大树",L"大木",L"魔界"};
+    static constexpr const wchar_t* regions[]={L"枯木地区",L"原木地区",L"大木地区",L"树冰地区",L"大树地区",L"魔界"};
+    static constexpr const wchar_t* regionShort[]={L"枯木",L"原木",L"大木",L"树冰",L"大树",L"魔界"};
     bool regionSelected(int idx)const{
         if(idx<0 || idx>=6)return false;
         const auto& set=manual?open:guesses;
@@ -57,9 +89,8 @@ struct Exploration {
                 start=end+3;
             }
         }
-        static constexpr const wchar_t* order[]={L"枯木地区",L"原木地区",L"树冰地区",L"大树地区",L"大木地区",L"魔界"};
         auto rank=[](const std::wstring& a){
-            for(int i=0;i<6;++i)if(a.starts_with(order[i]))return i;
+            for(int i=0;i<6;++i)if(a.starts_with(regions[i]))return i;
             return 6;
         };
         std::stable_sort(zones.begin(),zones.end(),[&](auto& a,auto& b){return rank(a)<rank(b);});
@@ -102,13 +133,36 @@ struct Exploration {
         out.close();
         error=!out || !MoveFileExW(tmp.c_str(),file.c_str(),MOVEFILE_REPLACE_EXISTING);
     }
-    HuntAccess access()const{
+    // The full tree can preview all zones before the first manual confirmation.
+    // Party catch budgets do not limit the number of leaves in a recipe.
+    HuntAccess access(bool fullTree=false)const{
         HuntAccess out;out.breeding=breeding;out.limit=limit;out.estimated=!manual;
-        if(!limit)return out;
+        if(!limit && !fullTree)return out;
         for(auto& spot:table){
-            if(!(manual?open:guesses).contains(spot.zoneName) || (spot.gated && !logCleared))continue;
-            if(!spot.condition.starts_with(L"白天/夜晚") && (!time || spot.condition!=times[time]))continue;
-            auto location=spot.zoneName+L" "+spot.condition;
+            const bool allDay=spot.condition.starts_with(L"白天/夜晚");
+            // A tree may deliberately plan a day/night trip. Immediate party
+            // suggestions still require an explicit time for a timed encounter.
+            const bool inTime=allDay || (time && spot.condition==times[time]) || (fullTree && manual && !time);
+            const auto location=spot.zoneName+L" "+spot.condition;
+            if(fullTree){
+                using H=HuntAccess::Hint;
+                auto condition=allDay && spot.condition.size()>5?spot.condition.substr(6):spot.condition;
+                auto state=!manual?H::unconfirmed:!open.contains(spot.zoneName)?H::zone:
+                    spot.gated && !logCleared?H::story:!inTime?H::timeWindow:
+                    spot.condition==L"白天/夜晚"?H::open:H::limited;
+                auto [it,inserted]=out.hints.try_emplace(spot.id);
+                auto& h=it->second;
+                if(inserted || state<h.state || (state==h.state && location.size()<h.place.size()))
+                    h={state,location,condition};
+            }
+            if(manual?!open.contains(spot.zoneName):(!fullTree && !guesses.contains(spot.zoneName)))continue;
+            if(spot.gated && !logCleared)continue;
+            if(!inTime)continue;
+            if(spot.id==WildSkill::metalSlime && manual)out.metalSlimePlaces.push_back(location);
+            if(fullTree && manual && out.hints.at(spot.id).available()){
+                out.places[spot.id]=out.hints.at(spot.id).place;
+                continue;
+            }
             if(!out.places.contains(spot.id) || out.places.at(spot.id).size()>location.size())
                 out.places[spot.id]=location;
         }

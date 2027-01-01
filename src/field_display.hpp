@@ -1,5 +1,6 @@
 #pragma once
 #include "surface.hpp"
+#include "ring_channel.hpp"
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -17,6 +18,7 @@ struct Style {
 };
 struct Options {
     int mode=0, size=1, opacity=2, side=1, curvePct=100;
+    int ringMinutes=companion::ring::original;
     bool list=true, enabled=true;
     float panelZoom=0.f;
     static constexpr int smart=0,materials=1,all=2,collect=3,explore=4,quiet=5;
@@ -68,6 +70,9 @@ struct Options {
             if(!(in>>s.format>>s.size>>s.opacity) || s.format< -1 || s.format>3 ||
                s.size< -1 || s.size>2 || s.opacity< -1 || s.opacity>2)return;
         }
+        int minutes;
+        if(in>>tag>>minutes && tag=="ring1" && minutes>=0 && minutes<=companion::ring::original)
+            c.ringMinutes=minutes;
         if(c.styles[int(Tag::checklist)].format<=2)*this=c;
     }
     bool save(const std::filesystem::path& file) const {
@@ -75,6 +80,7 @@ struct Options {
         out<<mode<<" "<<size<<" "<<opacity<<" "<<side<<" "<<list<<" "<<enabled<<" "<<curvePct<<" "<<panelZoom<<"\n";
         out<<"tags1 "<<cap<<" "<<key<<" "<<merge<<" "<<rank<<"\n";
         for(auto s:styles)out<<s.format<<" "<<s.size<<" "<<s.opacity<<"\n";
+        out<<"ring1 "<<ringMinutes<<"\n";
         out.close();return bool(out);
     }
 };

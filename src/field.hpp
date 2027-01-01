@@ -47,7 +47,8 @@ inline void appendObjects(std::vector<Card>& rows,const treasure::Frame& frame,i
         bool known=item.reward==treasure::Reward::medal;
         if(!known && mode!=2)continue;
         std::string title=known?"小徽章":"待调查";
-        title+=item.kind==treasure::Kind::pot?" · 罐子":item.kind==treasure::Kind::chest?" · 宝箱":" · 木箱";
+        title+=item.kind==treasure::Kind::pot?" · 罐子":item.kind==treasure::Kind::chest?" · 宝箱":
+               item.kind==treasure::Kind::crate?" · 木箱":item.kind==treasure::Kind::pickup?" · 拾取":" · 调查";
         if(item.meters>=0)title+="  "+std::to_string(item.meters)+"m";
         Card card{{0,title,item.x,item.y},false,0};
         card.container=true;card.medal=known;
