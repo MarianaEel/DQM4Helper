@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Text;
 using System.Drawing;
@@ -13,7 +13,7 @@ sealed partial class Journal : Form {
     static readonly Color Ink=Color.FromArgb(16,22,34), PanelInk=Color.FromArgb(29,39,56),
         Gold=Color.FromArgb(255,206,130),Soft=Color.FromArgb(184,188,206),Paper=Color.FromArgb(247,247,250);
     static string At(string path){return Path.Combine(Root,path);}
-    readonly Button play,book,check,clean,temporary,shortcut,cacheArt,install,displaySettings,farm,explore;
+    readonly Button play,book,check,clean,temporary,shortcut,cacheArt,install,displaySettings,explore;
     readonly Label status,summary,module;
     readonly CheckBox minimizeOnStart,closeToTray,followSteam;
     CheckBox Preference(string title,string flag,int x,int y,int width){
@@ -34,7 +34,7 @@ sealed partial class Journal : Form {
             if(box==followSteam)lastPid=0;
             status.ForeColor=Soft;
             status.Text=box==minimizeOnStart?(box.Checked?"下次启动手记时会最小化到任务栏。":"下次启动手记时会显示首页。"):
-                box==closeToTray?(box.Checked?"关闭窗口后，双击托盘图标可重新打开手记。":"手记空闲时，关闭窗口即可退出。"):
+                box==closeToTray?(box.Checked?"双击托盘图标可展开手记。右键「退出手记」会一并关闭离线窗口。":"手记空闲时，关闭窗口即可退出。"):
                 box.Checked?"手记运行时，从 Steam 启动游戏也能用原野助手。":"以后从 Steam 启动游戏，可在首页点「连接游戏」。";
         };
         Controls.Add(box);
@@ -49,7 +49,23 @@ sealed partial class Journal : Form {
     bool resident,quit,missing,gameRunning;
     bool NeedsSetup {get{return !resident || missing;}}
     bool FollowGame {get{return !NeedsSetup && followSteam.Checked && !quick;}}
-    bool Browsing {get{return (mode=="Book" && busy) || playing;}}
+    bool Browsing {get{return !closingBook && ((mode=="Book" && busy) || playing);}}
+    // The offline book may be showing the journal, the tree or a nested tool.
+    // Give only the process we launched a signal, including during startup.
+    EventWaitHandle bookExit;
+    bool closingBook;
+    static string BookExitName(string token){return @"Local\DQM4.Journal.Book.Exit."+token;}
+    bool CanExitFromTray {get{return !updatingApp && !closingBook && !playing &&
+        (!busy || (mode=="Book" && bookExit!=null));}}
+    void ExitFromTray(){
+        // The operation may have changed while the context menu was open.
+        if(!CanExitFromTray)return;
+        if(!busy){quit=true;Close();return;}
+        closingBook=true;
+        bookExit.Set();
+        status.Text="正在关闭离线窗口并退出手记…";
+        SetActions();
+    }
     void Guide(){
         if(!busy){
             play.Text=missing?"修复游戏插件":!resident?"安装游戏插件":gameRunning?"连接游戏":"启动游戏与助手";
@@ -105,6 +121,67 @@ sealed partial class Journal : Form {
         foreach(var p in Process.GetProcessesByName("DragonQuestMonsters4-Win64-Shipping"))using(p){id=p.Id;}
         return id;
     }
+    static long StockMinute(string file){
+        if(!File.Exists(file))return 0;
+        using(var stream=new StreamReader(file)){
+            string[] parts=(stream.ReadLine()??"").Split(' ');
+            int y,m,d,h,min,n;
+            if(parts.Length!=7 || parts[0]!="DQM4-26482399" || !Int32.TryParse(parts[1],out y) ||
+                !Int32.TryParse(parts[2],out m) || !Int32.TryParse(parts[3],out d) ||
+                !Int32.TryParse(parts[4],out h) || !Int32.TryParse(parts[5],out min) ||
+                !Int32.TryParse(parts[6],out n) || n<1 || y<2020 || y>9999 || m<1 || m>12 ||
+                d<1 || d>31 || h<0 || h>23 || min<0 || min>59)return 0;
+            return (((y*100L+m)*100+d)*100+h)*100+min;
+        }
+    }
+    static string StockPath(string local,string shared){
+        string profile=Path.Combine(local,"profile.ini"),active=Path.Combine(shared,"profile.ini");
+        string[] pf=File.Exists(profile)?File.ReadAllText(profile).Trim().Split(' '):new string[0];
+        string[] remote=File.Exists(active)?File.ReadAllText(active).Trim().Split(' '):new string[0];
+        bool manual=pf.Length>=2 && (pf[0]=="DQM4-profile-v1" || (pf[0]=="DQM4-profile-v2" && pf[1]=="slot"));
+        string hash=AutoHash(remote);
+        if(hash==null || (manual && File.GetLastWriteTimeUtc(profile)>File.GetLastWriteTimeUtc(active))){
+            hash=AutoHash(pf);
+            if(hash==null){
+                int i=pf.Length>0 && pf[0]=="DQM4-profile-v1"?1:2;
+                string slot=manual && pf.Length>i?pf[i]:"";
+                return Path.Combine(local,slot=="1" || slot=="2" || slot=="3"?"ranch-"+slot+".txt":"ranch.txt");
+            }
+        }
+        string name="ranch-save-"+hash+".txt";
+        string here=Path.Combine(local,name),there=Path.Combine(shared,name);
+        long a=StockMinute(here),b=StockMinute(there);
+        if(a!=b)return a>b?here:there;
+        return File.GetLastWriteTimeUtc(here)>File.GetLastWriteTimeUtc(there)?here:there;
+    }
+    static string AutoHash(string[] fields){
+        ulong id;
+        return fields.Length>=3 && fields[0]=="DQM4-profile-v2" && fields[1]=="auto" && fields[2].Length==16 &&
+            UInt64.TryParse(fields[2],System.Globalization.NumberStyles.AllowHexSpecifier,null,out id) && id!=0?fields[2]:null;
+    }
+    static string LineupCaption(string stock){
+        // Inventory can come from the shared cache. Plans always belong to
+        // this installation and the exact active save (including manual slots).
+        string file=Path.GetFileNameWithoutExtension(stock),key;
+        if(file.StartsWith("ranch-save-"))key=file.Substring("ranch-save-".Length);
+        else if(file.StartsWith("ranch-"))key="slot"+file.Substring("ranch-".Length);
+        else return "";
+        string path=At(@"build\lineup-"+key+".txt");
+        if(!File.Exists(path) || new FileInfo(path).Length>131072)return "";
+        string[] rows=File.ReadAllLines(path);
+        if(rows.Length<2 || rows.Length>5)return "";
+        string[] header=rows[0].Split(' ');
+        int count,plans=0;
+        if(header.Length!=2 || (header[0]!="LINEUP1" && header[0]!="LINEUP2") ||
+           !Int32.TryParse(header[1],out count) || count!=rows.Length-1)return "";
+        for(int i=1;i<rows.Length;i++){
+            string[] slot=rows[i].Split(' ');
+            int kind;
+            if(slot.Length<6 || !Int32.TryParse(slot[5],out kind))return "";
+            if(kind>0)plans++;
+        }
+        return "主力 "+count+" 名     /     培养计划 "+plans+" 项";
+    }
     void RefreshHome(){
         try{
             string file=At(@"build\session-owner.txt");
@@ -113,18 +190,7 @@ sealed partial class Journal : Form {
             missing=resident && !File.Exists(mark.Split('|')[0]);
             gameRunning=GameId()!=0;
             Guide();
-            string goals=At(@"build\targets.txt"),skillGoals=At(@"build\skills.txt"),stock=At(@"build\ranch.txt");
-            string profFile=At(@"build\profile.ini");
-            if(File.Exists(profFile)){
-                string[] pf=File.ReadAllText(profFile).Trim().Split(new[]{' ','\t','\r','\n'},StringSplitOptions.RemoveEmptyEntries);
-                if(pf.Length>=2 && pf[0]=="DQM4-profile-v1" && (pf[1]=="1" || pf[1]=="2" || pf[1]=="3"))
-                    stock=At(@"build\ranch-"+pf[1]+".txt");
-                else if(pf.Length>=3 && pf[0]=="DQM4-profile-v2" && pf[1]=="auto" && pf[2].Length==16)
-                    stock=At(@"build\ranch-save-"+pf[2]+".txt");
-            }
-            if(!File.Exists(stock))stock=At(@"build\ranch.txt");
-            int n=File.Exists(goals)?File.ReadAllLines(goals).Length:0;
-            if(File.Exists(skillGoals))foreach(string sl in File.ReadAllLines(skillGoals))if(sl.StartsWith("SKILL "))n++;
+            string stock=StockPath(At("build"),Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DQM4Helper","Ranch"));
             string progress="牧场等待首次同步";
             if(File.Exists(stock)){
                 string[] rows=File.ReadAllLines(stock);
@@ -138,15 +204,17 @@ sealed partial class Journal : Form {
                     if(rows.Length>total+1 && rows[total+1].StartsWith("UNITS ")){
                         Int32.TryParse(rows[total+1].Substring(6).Trim(),out units);
                     }
-                    progress=units>0?"快照已收集 "+caught+" 种    /    已同步 "+units+" 只个体":"快照已收集 "+caught+" 种    /    已核对 "+known+" 种";
+                    string statusLine=LineupCaption(stock);
+                    if(statusLine=="")statusLine="快照已收集 "+caught+" 种";
+                    progress=statusLine+"     /     "+(units>0?"已同步 "+units+" 只":"已核对 "+known+" 种");
                 }else progress="等待更新牧场快照";
             }
-            summary.Text="愿望 "+n+" 项     /     "+progress;
+            summary.Text=progress;
         }catch(IOException){summary.Text="正在更新本地记录…";}
         catch(UnauthorizedAccessException){summary.Text="无法读取本地记录";}
     }
     void TickHome(){
-        if(updatingApp)return;
+        if(updatingApp || closingBook)return;
         if(wake.WaitOne(0))Restore();
         if(playRequest.WaitOne(0)){if(!busy)StartGame(true);else Restore();}
         if(bookRequest.WaitOne(0)){if(!busy || Browsing)OpenPage(Page.Monsters);else Restore();}
@@ -169,7 +237,7 @@ sealed partial class Journal : Form {
     const uint OpenPageMessage=0x8000+41; // Controls::openPageMessage
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd,uint msg,IntPtr page,IntPtr unused);
     // Values match hud::Controls and --book.
-    enum Page { Explore=2, Monsters=3, Skills=4, Wishes=5, Routes=6, Medals=7, Display=8, Ranch=9, Party=10 }
+    enum Page { Explore=2, Monsters=3, Skills=4, Wishes=5, Routes=6, Medals=7, Display=8, Tree=11, TreeRanch=12, TreeTeam=13, Lineup=14, Plans=15 }
     void OpenPage(Page page){
         if(!busy){Begin("Book",(int)page);return;}
         if(!Browsing)return;
@@ -214,11 +282,10 @@ sealed partial class Journal : Form {
         status.ForeColorChanged+=delegate{Invalidate(new Rectangle(24,570,15,22));};
         summary=Caption("",506,346,366,36,14,Soft,false);
         summary.TextAlign=ContentAlignment.MiddleRight;
-        explore=ActionButton("小徽章探索",26,395,160,141,"medal",delegate{OpenPage(playing?Page.Explore:Page.Medals);});
-        farm=ActionButton("我的牧场",198,395,160,141,"farm",delegate{OpenPage(Page.Ranch);});
-        ActionButton("配队推荐",370,395,160,141,"party",delegate{OpenPage(Page.Party);});
-        book=ActionButton("图鉴大全",542,395,160,141,"dex",delegate{OpenPage(Page.Monsters);});
-        ActionButton("配种规划",714,395,160,141,"wish",delegate{OpenPage(Page.Wishes);});
+        ActionButton("我的队伍",26,395,202,141,"party",delegate{OpenPage(Page.Lineup);});
+        ActionButton("培养计划",241,395,202,141,"wish",delegate{OpenPage(Page.Plans);});
+        book=ActionButton("图鉴大全",456,395,202,141,"dex",delegate{OpenPage(Page.Monsters);});
+        explore=ActionButton("小徽章探索",671,395,202,141,"medal",delegate{OpenPage(playing?Page.Explore:Page.Medals);});
         module=Caption("",738,563,134,36,14,Gold,true);
         module.TextAlign=ContentAlignment.MiddleRight;
         minimizeOnStart=Preference("启动时最小化到任务栏","start-minimized",51,117,246);
@@ -239,9 +306,13 @@ sealed partial class Journal : Form {
         tray.DoubleClick+=delegate{Restore();};
         tray.MouseClick+=delegate(object sender,MouseEventArgs e){if(e.Button==MouseButtons.Left)Restore();};
         var menu=new ContextMenuStrip();
-        menu.Items.Add("打开原野手记",null,delegate{Restore();});
-        var exit=menu.Items.Add("退出手记",null,delegate{quit=true;Close();});
-        menu.Opening+=delegate{exit.Enabled=!busy && !updatingApp;};
+        var open=menu.Items.Add("打开原野手记",null,delegate{Restore();});
+        var exit=menu.Items.Add("退出手记",null,delegate{ExitFromTray();});
+        menu.Opening+=delegate{
+            open.Enabled=!closingBook;
+            exit.Enabled=CanExitFromTray;
+            exit.Text=closingBook?"正在退出手记…":bookExit!=null?"退出手记（含离线窗口）":"退出手记";
+        };
         tray.ContextMenuStrip=menu;
         tray.Visible=!initial.StartsWith("--preview");
         poll.Interval=300;poll.Tick+=delegate{TickHome();};poll.Start();
@@ -251,7 +322,10 @@ sealed partial class Journal : Form {
                 e.Cancel=true;tray.Visible=true;Hide();
             }
         };
-        FormClosed+=delegate{poll.Stop();tray.Visible=false;tray.Dispose();playRequest.Dispose();bookRequest.Dispose();};
+        FormClosed+=delegate{
+            poll.Stop();tray.Visible=false;tray.Dispose();playRequest.Dispose();bookRequest.Dispose();
+            if(bookExit!=null){bookExit.Dispose();bookExit=null;}
+        };
         if(initial=="" && minimizeOnStart.Checked)WindowState=FormWindowState.Minimized;
         Shown+=delegate{
             if(initial=="--play" || initial=="--book"){quick=true;if(initial=="--play")StartGame(true);else Begin("Book");}
@@ -268,6 +342,7 @@ sealed partial class Journal : Form {
         BeginInvoke((Action)MaybePromptPortraits);
     }
     void Restore(){
+        if(closingBook)return;
         Show();WindowState=FormWindowState.Normal;Activate();
     }
     void MakeShortcut(){
@@ -295,22 +370,30 @@ sealed partial class Journal : Form {
         // Only pass the resolved path to our own child process, never persist the image.
         p.EnvironmentVariables.Remove("DQM4_LOCAL_HERO");
         if(heroPath!=null)p.EnvironmentVariables["DQM4_LOCAL_HERO"]=heroPath;
+        p.EnvironmentVariables.Remove("DQM4_BOOK_EXIT");
+        if(view && token.Length!=0)p.EnvironmentVariables["DQM4_BOOK_EXIT"]=BookExitName(token);
         if(!view){p.EnvironmentVariables.Remove("PSModulePath");p.RedirectStandardOutput=true;p.RedirectStandardError=true;p.StandardOutputEncoding=Encoding.UTF8;p.StandardErrorEncoding=Encoding.UTF8;}
         return p;
     }
     void Begin(string task,int page=3){
         if(busy || updatingApp)return;
+        ticket=Guid.NewGuid().ToString("N");
+        if(task=="Book"){
+            try{bookExit=new EventWaitHandle(false,EventResetMode.ManualReset,BookExitName(ticket));}
+            catch(IOException ex){Problem(ex.Message);return;}
+            catch(UnauthorizedAccessException ex){Problem(ex.Message);return;}
+        }
         if(task=="Run" || task=="Connect")SetPage(false);
-        busy=true;tray.Text="原野手记";mode=task;ticket=Guid.NewGuid().ToString("N");
+        busy=true;tray.Text="原野手记";mode=task;
         SetActions();
-        status.ForeColor=Soft;status.Text=task=="Book"?"正在打开图鉴…":task=="Remove"?"正在核对模块归属…":"正在检查 Steam 和游戏版本…";
+        status.ForeColor=Soft;status.Text=task=="Book"?"正在打开离线手记…":task=="Remove"?"正在核对模块归属…":"正在检查 Steam 和游戏版本…";
         AcceptButton=null;
         if(task=="Connect"){lastPid=GameId();play.Text="正在连接游戏…";}
         if(task=="Install")play.Text="正在检查…";
         if(task=="Run"){play.Enabled=canCancel=true;play.Text="取消启动";}
         if(task=="Book"){
             status.Text=FollowGame?"按 F10 关闭离线窗口。若游戏已启动，手记会接着打开助手。":"按 F10 关闭离线窗口后，就能启动游戏。";
-            tray.Text="原野手记 · 离线图鉴";
+            tray.Text="原野手记 · 离线手记";
         }
         string token=ticket;
         System.Threading.Tasks.Task.Run(delegate{
@@ -330,12 +413,15 @@ sealed partial class Journal : Form {
                         p.WaitForExit();
                         if(p.ExitCode!=0 && error==null)error=String.IsNullOrWhiteSpace(stderr.Result)?"助手启动异常，请检查安装目录。":stderr.Result.Trim();
                     }else{
-                        p.WaitForExit();if(p.ExitCode!=0)error="图鉴未能打开。请确认没有其他助手正在运行。";
+                        p.WaitForExit();
+                        if(p.ExitCode==8)error="已有助手正在运行。请先关闭离线窗口，或在游戏中按 F10。";
+                        else if(p.ExitCode==2)error="离线手记未能打开，请检查手记目录下的 data 文件夹。";
+                        else if(p.ExitCode!=0)error="离线窗口打开失败，请重试。错误码 "+p.ExitCode+"。";
                     }
                 }
             }catch(Exception ex){error=ex.Message;}
             try{File.Delete(At(@"build\cancel-"+token));}catch(IOException){}catch(UnauthorizedAccessException){}
-            BeginInvoke((Action)(()=>End(last,error)));
+            try{BeginInvoke((Action)(()=>End(last,error)));}catch(InvalidOperationException){/* Windows is closing. */}
         });
     }
     void Stage(string stage){
@@ -352,6 +438,10 @@ sealed partial class Journal : Form {
     }
     void End(string last,string error){
         busy=false;playing=false;canCancel=false;
+        if(bookExit!=null){bookExit.Dispose();bookExit=null;}
+        // WaitForExit has completed. Never restore the home form or run Steam
+        // auto-connect between a tray exit request and the last window closing.
+        if(closingBook){quit=true;Close();return;}
         bool keepHidden=!Visible && closeToTray.Checked;
         tray.Text="原野手记";
         RefreshHome();

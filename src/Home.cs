@@ -27,6 +27,18 @@ sealed partial class Journal {
         if(!maintenance || !minimizeOnStart.Visible || !closeToTray.Visible || !followSteam.Visible || play.Visible || book.Visible || !check.Visible || !install.Visible || !displaySettings.Visible || clean.Visible!=resident || !shortcut.Visible)return false;
         manage.PerformClick();
         if(maintenance || minimizeOnStart.Visible || closeToTray.Visible || followSteam.Visible || !play.Visible || !book.Visible || install.Visible || !summary.Visible)return false;
+        bool hasPlans=false,hasTeam=false;
+        foreach(Control c in Controls){
+            if(!(c is Tile) || !((Tile)c).navigation)continue;
+            if(c.Text=="培养计划" && c.Visible)hasPlans=true;
+            if(c.Text=="我的队伍" && c.Visible)hasTeam=true;
+            foreach(Control other in Controls)
+                if(other!=c && other.Visible && c.Bounds.IntersectsWith(other.Bounds))return false;
+        }
+        if(!hasPlans || !hasTeam || Command("Book","",(int)Page.Lineup).Arguments!="--book 14" ||
+           Command("Book","",(int)Page.Plans).Arguments!="--book 15" || Command("Book","",(int)Page.Tree).Arguments!="--book 11" ||
+           Command("Book","",(int)Page.TreeRanch).Arguments!="--book 12" ||
+           Command("Book","",(int)Page.TreeTeam).Arguments!="--book 13")return false;
         foreach(Control c in Controls)if(!ClientRectangle.Contains(c.Bounds))return false;
         return true;
     }
@@ -36,6 +48,8 @@ sealed partial class Journal {
     }
     protected override bool ProcessCmdKey(ref Message msg,Keys key){
         if(key==Keys.Escape && maintenance && manage.Enabled){SetPage(false);return true;}
+        if(key==(Keys.Control|Keys.T) && !maintenance && !updatingApp && (!busy || Browsing)){OpenPage(Page.Tree);return true;}
+        if(key==(Keys.Control|Keys.B) && !maintenance && !updatingApp && (!busy || Browsing)){OpenPage(Page.Lineup);return true;}
         return base.ProcessCmdKey(ref msg,key);
     }
     static GraphicsPath Round(int x,int y,int w,int h,int r){
@@ -79,13 +93,18 @@ sealed partial class Journal {
                 }
                 Star(g,Gold,10,-2,6);
             }else if(index==5){
-                g.DrawLine(p,-14,15,6,-5);
-                g.DrawLine(p,-9,17,10,-2);
-                Star(g,Gold,11,-10,13);Star(g,Paper,-10,-11,5);Star(g,Paper,15,9,5);
+                g.DrawEllipse(p,-6,-11,12,12);
+                g.DrawArc(p,-12,5,24,24,180,180);
+                foreach(int sign in new[]{-1,1}){
+                    g.DrawEllipse(p,sign*16-4,-7,8,8);
+                    g.DrawArc(p,sign*16-7,5,14,14,sign==1?270:180,90);
+                }
+                Star(g,Gold,0,-19,5);
             }else if(index==1){
-                g.DrawBezier(p,-14,12,-12,-7,14,9,14,-11);
-                g.DrawEllipse(p,-19,10,9,9);
-                Star(g,Gold,14,-13,9);Star(g,accent,-12,-10,5);
+                g.DrawLine(p,-8,0,0,0);
+                g.DrawLines(p,new[]{new Point(8,-13),new Point(0,-13),new Point(0,13),new Point(8,13)});
+                foreach(int dy in new[]{-13,13})g.DrawEllipse(p,8,dy-5,10,10);
+                Star(g,Gold,-13,0,12);
             }else if(index==2){
                 using(var heart=new GraphicsPath()){
                     heart.AddBezier(0,-9,-10,-25,-34,-7,0,17);
@@ -121,7 +140,7 @@ sealed partial class Journal {
             }
             LabelAt(g,"启动与窗口",50,79,350,36,19,Paper,true);
             LabelAt(g,"点击任务栏图标展开手记。",51,151,267,33,14,Soft,false);
-            LabelAt(g,"双击托盘图标展开，右键可退出。",327,151,278,33,14,Soft,false);
+            LabelAt(g,"双击展开，右键退出会关闭离线窗口。",327,151,278,33,14,Soft,false);
             LabelAt(g,missing?"请先修复游戏插件。":"从桌面同时启动游戏和助手。",613,151,246,33,14,Soft,false,true);
             LabelAt(g,"游戏插件",50,225,214,36,19,Paper,true);
             LabelAt(g,gameRunning?"退出游戏后才能更改插件":busy && mode=="Book"?"关闭离线窗口后才能更改插件":"仅限单机使用",548,226,301,34,14,Gold,false,true);
@@ -156,6 +175,7 @@ sealed partial class Journal {
         }
         LabelAt(g,"冒险手记",25,345,152,38,19,Paper,true);
         Star(g,Gold,118,365,6);
+        LabelAt(g,"Ctrl + B  我的队伍      Ctrl + T  合成树",144,346,343,36,14,Soft,false);
     }
     Button ActionButton(string str,int x,int y,int w,int h,string kind,EventHandler click){
         Tile t=new Tile(this,kind){Text=str,AccessibleName=str,Bounds=new Rectangle(x,y,w,h),Cursor=Cursors.Hand,BackColor=Color.Transparent};
@@ -179,7 +199,7 @@ sealed partial class Journal {
         public bool system {get{return id=="min" || id=="close";}}
         bool hot,down;
         static readonly string[] cards={"dex","route","wish","farm","medal","party"};
-        static readonly string[] portraits={"3.png","29.png","7.png","10.png","",""};
+        static readonly string[] portraits={"3.png","","7.png","10.png","",""};
         static readonly int[] hues={0x62BDFF,0xB29BFF,0xFF93B4,0x71DBB4,0xFFCF68,0x62E0DF};
         public Tile(Journal window,string key){
             owner=window;id=key;index=Array.IndexOf(cards,id);
