@@ -121,6 +121,23 @@ inline Kind container(const std::wstring& s){
        s.find(L"宝箱")!=std::wstring::npos)return Kind::chest;
     return Kind::pot;
 }
+inline void addOutcome(Plan& p,Kind kind,const std::wstring& category,const std::wstring& item,bool quantityOK){
+    auto reward=Reward::other;
+    if(category!=L"擬態" && (medal(item) || medal(category)))
+        reward=quantityOK?Reward::medal:Reward::unknown;
+    // A disguised monster may have no symbol. Keep its ordinal, but use
+    // the actual medal slot to classify a mixed pool.
+    if(!p.slots || reward==Reward::medal)p.kind=kind;
+    p.outcomes[p.slots++]=reward;
+}
+inline void record(Plans& plans,const std::wstring& zone,std::wstring key,const Plan& plan){
+    if(zone.empty() || key.empty())return;
+    auto prefix=zone+L"!";
+    if(key.find(L'!')==std::wstring::npos)key=prefix+key;
+    if(!key.starts_with(prefix) || key.size()>189)return;
+    auto [it,inserted]=plans.emplace(std::move(key),plan);
+    if(!inserted && it->second!=plan)it->second={};
+}
 struct Sheet {
     Ptr rows=nullptr,structure=nullptr;
     int count=0,cursor=0;
@@ -173,9 +190,6 @@ struct Sheet {
     void parse(Ptr row){
         std::wstring zone,key;
         if(!row || !text(row,area,zone) || !text(row,id,key) || zone.empty() || key.empty())return;
-        auto prefix=zone+L"!";
-        if(key.find(L'!')==std::wstring::npos)key=prefix+key;
-        if(!key.starts_with(prefix) || key.size()>189)return;
         Plan p{};
         p.random=random;
         for(auto& slot:slots){
@@ -183,18 +197,11 @@ struct Sheet {
             std::wstring symbol,item,kind;
             if(!text(row,slot.symbol,symbol) || !text(row,slot.item,item) || !text(row,slot.kind,kind))return;
             auto k=container(symbol);
-            if(!p.slots)p.kind=k;
-            if((p.kind==Kind::pot)!=(k==Kind::pot))return;
-            auto value=Reward::other;
-            if(kind!=L"擬態" && (medal(item) || medal(kind))){
-                value=(random || k!=Kind::pot || (slot.amount.size==4 && read<int>(row,slot.amount.offset)>0))
-                    ?Reward::medal:Reward::unknown;
-            }
-            p.outcomes[p.slots++]=value;
+            bool pot=symbol==L"壺" || symbol==L"壷" || symbol==L"つぼ" || symbol.starts_with(L"ツボ") || symbol==L"Pot";
+            addOutcome(p,k,kind,item,random || !pot || (slot.amount.size==4 && read<int>(row,slot.amount.offset)>0));
             if(!random)break;
         }
-        auto [it,inserted]=plans.emplace(key,p);
-        if(!inserted && it->second!=p)it->second={};
+        record(plans,zone,std::move(key),p);
     }
     // Dense, read-only UDataTable rows. Consume in bounded slices, and never
     // publish a partial index (a later conflicting row must suppress the star).

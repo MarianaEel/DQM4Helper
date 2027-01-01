@@ -1,6 +1,7 @@
 #pragma once
 // Curve-only MPC override adapted from Flat World (MIT).
-// Zeroes only MPC_Field_Curve curvature scalars when the companion flat-world toggle is on.
+// Scale only the curvature parameters, preserving each instance's original values.
+#include "curve_refresh.hpp"
 namespace companion::flatworld {
 struct CurveCol {
     uint64_t fname=0;
@@ -21,7 +22,6 @@ static std::unordered_map<void*,std::unordered_map<uint64_t,float>> g_vanilla;
 static std::unordered_set<void*> g_inited;
 static thread_local bool g_inOverride=false;
 static std::atomic<uint32_t> g_wantPct{100};
-static std::atomic<uint32_t> g_appliedPct{100};
 static constexpr int kFastSlots=4;
 static std::atomic<void*> g_fastInsts[kFastSlots]{};
 static std::atomic<bool> g_fastOverflow{false};
@@ -52,13 +52,6 @@ static int curveRole(const std::wstring& n){
     if(n==L"DistantViewSinkDistance")return 3;
     return 0;
 }
-static float computeScaled(const CurveCol& col,int role,float orig,uint32_t pct){
-    if(pct>=100)return orig;
-    float s=float(pct)/100.f;
-    if(role==1 || role==3)return orig*s;
-    if(role==2)return pct==0?0.f:(col.hasTotalMult?orig:orig*s);
-    return orig;
-}
 static void* resolveCol(void* inst){
     if(!inst || !g_WeakGet)return nullptr;
     __try { return g_WeakGet(static_cast<uint8_t*>(inst)+0x2c); }
@@ -74,7 +67,9 @@ static bool instAlive(const TrackedInst& t){
     if(!SafeIsSlotStillAlive(reinterpret_cast<FUObjectItem**>(*g_UObjectChunksPtr),*g_UObjectNumPtr,t.ptr,t.index,t.serial))return false;
     uint64_t fn=0;
     if(!SafeReadUObjectFName(t.ptr,&fn) || fn!=t.objFName)return false;
-    return worldValid(t.ptr);
+    // A newly streamed instance may not yet have its world. Keep its identity
+    // until the slot expires. Every read/write below still checks worldValid.
+    return true;
 }
 static bool readInstMeta(void* inst,int32_t* outIdx,int32_t* outSer,uint64_t* outFn,uint64_t* outCn){
     __try {
@@ -96,9 +91,17 @@ static bool readInstMeta(void* inst,int32_t* outIdx,int32_t* outSer,uint64_t* ou
     } __except(EXCEPTION_EXECUTE_HANDLER){ return false; }
 }
 static bool registerInstLocked(void* inst){
-    if(!inst || g_insts.count(inst))return true;
+    if(!inst)return false;
     int32_t idx=-1,ser=0;uint64_t fn=0,cn=0;
     if(!readInstMeta(inst,&idx,&ser,&fn,&cn))return false;
+    auto it=g_insts.find(inst);
+    if(it!=g_insts.end()){
+        if(it->second.index==idx && it->second.serial==ser &&
+           it->second.objFName==fn && it->second.clsFName==cn)return true;
+        // Address was recycled for a new UMaterialParameterCollectionInstance.
+        g_vanilla.erase(inst);
+        g_inited.erase(inst);
+    }
     g_insts[inst]={inst,idx,ser,fn,cn};
     syncFastSlotsLocked();
     return true;
@@ -121,7 +124,8 @@ static CurveCol* inspectLocked(void* col){
     uint64_t fn=0;
     if(!col || !SafeReadUObjectFName(col,&fn))return nullptr;
     auto it=g_cols.find(col);
-    if(it!=g_cols.end() && it->second.fname==fn)return &it->second;
+    if(it!=g_cols.end() && it->second.fname==fn &&
+       (!it->second.isCurve || !it->second.params.empty()))return &it->second;
     CurveCol info{};info.fname=fn;
     auto cname=FNameToWString(fn);
     if(cname==L"MPC_Field_Curve")info.isCurve=true;
@@ -129,7 +133,7 @@ static CurveCol* inspectLocked(void* col){
     if(readScalarArray(col,&arr,&num)){
         for(int32_t i=0;i<num;++i){
             uint64_t pfn=0;float def=0.f;
-            if(!readScalarEntry(arr,i,&pfn,&def))break;
+            if(!readScalarEntry(arr,i,&pfn,&def))return nullptr;
             auto pn=FNameToWString(pfn);
             int role=curveRole(pn);
             if(role==1){info.isCurve=true;info.hasTotalMult=true;}
@@ -180,7 +184,7 @@ static void applyTo(void* inst,uint32_t pct){
                 orig=got?live:pm.def;
                 van[pm.fn]=orig;
             }
-            work.push_back({pm.fn,computeScaled(*info,pm.role,orig,pct)});
+            work.push_back({pm.fn,scaleCurve(info->hasTotalMult,pm.role,orig,pct)});
         }
     }
     if(work.empty())return;
@@ -203,11 +207,48 @@ static void pollFlag(){
         g_wantPct.store(v,std::memory_order_relaxed);
     }
 }
-static void sync(){
+static bool drifted(void* inst,uint32_t pct){
+    if(pct>=100 || !inst || !worldValid(inst))return false;
+    void* col=resolveCol(inst);
+    if(!col)return false;
+    struct Check { uint64_t fn; float expected; };
+    std::vector<Check> checks;
+    {
+        std::lock_guard<std::mutex> lock(g_mtx);
+        auto* info=inspectLocked(col);
+        if(!info || !info->isCurve)return false;
+        auto vitMap=g_vanilla.find(inst);
+        for(const auto& pm:info->params){
+            float orig=pm.def;
+            if(vitMap!=g_vanilla.end()){
+                auto vit=vitMap->second.find(pm.fn);
+                if(vit!=vitMap->second.end())orig=vit->second;
+            }
+            checks.push_back({pm.fn,scaleCurve(info->hasTotalMult,pm.role,orig,pct)});
+        }
+    }
+    bool changed=false;
+    for(const auto& c:checks){
+        float live=0.f;
+        g_inOverride=true;
+        bool got=safeGet(inst,c.fn,&live);
+        g_inOverride=false;
+        if(got && std::fabs(live-c.expected)>1e-4f){
+            std::lock_guard<std::mutex> lock(g_mtx);
+            g_vanilla[inst][c.fn]=live;
+            changed=true;
+        }
+    }
+    return changed;
+}
+static void sync(const OverlayCamera& cam){
+    // Only advance the refresh schedule on successful field camera frames.
+    static CurveRefresh refresh;
     pollFlag();
     uint32_t want=g_wantPct.load(std::memory_order_relaxed);
-    if(want==g_appliedPct.load(std::memory_order_relaxed))return;
-    g_appliedPct.store(want,std::memory_order_relaxed);
+    const auto action=refresh.frame(GetTickCount64(),want,companion::generation,companion::scene::scan.scope,
+                                    cam.x,cam.y,cam.z);
+    if(action==CurveRefresh::idle)return;
     std::vector<void*> list;
     {
         std::lock_guard<std::mutex> lock(g_mtx);
@@ -222,7 +263,9 @@ static void sync(){
         }
         if(evicted)syncFastSlotsLocked();
     }
-    for(void* inst:list)applyTo(inst,want);
+    for(void* inst:list){
+        if(action==CurveRefresh::apply || drifted(inst,want))applyTo(inst,want);
+    }
 }
 static bool __fastcall hookSetScalar(void* inst,uint64_t fn,float val){
     if(g_inOverride || !inst)return g_OrigSetScalar(inst,fn,val);
@@ -236,7 +279,7 @@ static bool __fastcall hookSetScalar(void* inst,uint64_t fn,float val){
                 registerInstLocked(inst);
                 g_vanilla[inst][fn]=val;
                 uint32_t pct=g_wantPct.load(std::memory_order_relaxed);
-                out=computeScaled(*info,rit->second,val,pct);
+                out=scaleCurve(info->hasTotalMult,rit->second,val,pct);
             }
         }
     }
@@ -255,20 +298,20 @@ static bool __fastcall hookGetScalar(void* inst,uint64_t fn,float* outVal){
 }
 static void __fastcall hookUpdateRender(void* inst,uint8_t recreate){
     if(g_inOverride){g_OrigUpdateRenderState(inst,recreate);return;}
-    bool initNow=false;
+    bool initNow=false,isCurve=false;
     if(void* col=resolveCol(inst)){
         std::lock_guard<std::mutex> lock(g_mtx);
         auto* info=inspectLocked(col);
         if(info && info->isCurve){
-            registerInstLocked(inst);
-            if(g_inited.insert(inst).second)initNow=true;
+            isCurve=true;
+            if(registerInstLocked(inst) && !info->params.empty() && worldValid(inst))
+                initNow=g_inited.insert(inst).second;
         }
     }
     g_OrigUpdateRenderState(inst,recreate);
     pollFlag();
     uint32_t want=g_wantPct.load(std::memory_order_relaxed);
-    if(initNow && want<100)applyTo(inst,want);
-    sync();
+    if(isCurve && want<100 && (initNow || recreate))applyTo(inst,want);
 }
 static void install(uint8_t* setScalar,uint8_t* getScalar,uint8_t* updateRender){
     if(!setScalar || !updateRender)return;

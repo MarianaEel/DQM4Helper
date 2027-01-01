@@ -115,8 +115,8 @@ static void publish(const OverlayCamera& cam,std::span<const OverlayMonsterInfo>
         }
         for(auto& [id,row]:stock)if(!meta.valid.contains(id))meta.extra.emplace(id,row);
     }
+    Snapshot stamp{meta.session,meta.sequence,fieldActive,{},{},meta.origin};
     if(fieldActive){
-        Snapshot stamp{meta.session,meta.sequence,true,{},{},meta.origin};
         try {
             auto batch=scene::scan.capture(cam,meta.width,meta.height);
             if(batch.scope){
@@ -124,10 +124,10 @@ static void publish(const OverlayCamera& cam,std::span<const OverlayMonsterInfo>
                 source.send(stamp,batch.scope,batch.items,scene::scan.info);
             }
         }catch(...){scene::scan.scanned=false;}
-        try {
-            ranch_query::publish(stamp);
-        }catch(...){}
     }
+    try {
+        ranch_query::publish(stamp);
+    }catch(...){}
     host->frame(meta,cam,actors);
 }
 }

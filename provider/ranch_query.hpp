@@ -146,6 +146,8 @@ inline bool captureRaw(Bytes image, Frame& out, bool& fault) {
         if(!validPtr(head) || treeSize > maxUnits) return false;
         auto node = *reinterpret_cast<Bytes const*>(head + 0x08);
         out.count = 0;
+        out.positions = 0;
+        PartyPositions positions{};
         if(validPtr(node) && !*reinterpret_cast<const uint8_t*>(node + 0x19)) {
             // Find leftmost node
             int guard = 0;
@@ -168,11 +170,7 @@ inline bool captureRaw(Bytes image, Frame& out, bool& fault) {
                         u = {};
                         u.uid = uint32_t(key);
                         u.rawSpecies = kind;
-                        u.party = 3;
-                        for(int i = 0; i < 4; ++i) {
-                            if(mainIds[i] == key) { u.party = 1; break; }
-                            if(benchIds[i] == key) { u.party = 2; break; }
-                        }
+                        positions.assign(out,u,mainIds,benchIds);
                         uint32_t rawSize = (*reinterpret_cast<const uint32_t*>(obj + 0x58)) ^
                                            (*reinterpret_cast<const uint32_t*>(obj + 0x5C));
                         u.size = rawSize == 0 ? 1 : rawSize == 1 ? 2 : 0;

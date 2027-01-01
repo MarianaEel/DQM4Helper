@@ -34,10 +34,35 @@ struct Unit {
 struct Frame {
     uint32_t tag = 0, bytes = 0, origin = 0, count = 0;
     uint64_t session = 0, sequence = 0, time = 0;
-    uint32_t skillCount = 0, reserved = 0;
+    // Formerly reserved. Four bits per member in frame order, separately for
+    // main (low half) and bench (high half). Bit n means slot n. A repeated
+    // UID can span multiple slots. Zero keeps old providers compatible.
+    uint32_t skillCount = 0, positions = 0;
     SaveIdentity save{};
     char skillNames[maxSkills][48]{};
     Unit units[maxUnits]{};
+};
+
+struct PartyPositions {
+    unsigned next[2]{};
+    unsigned shift(unsigned party) {
+        if(party<1 || party>2 || next[party-1]>=4)return 32;
+        return 16*(party-1)+4*next[party-1]++;
+    }
+    unsigned read(const Frame& f,unsigned party) {
+        const unsigned offset=shift(party);
+        return offset<32?(f.positions>>offset)&15u:0;
+    }
+    void assign(Frame& f,Unit& u,const uint64_t (&mainIds)[4],const uint64_t (&benchIds)[4]) {
+        unsigned main=0,bench=0;
+        for(unsigned i=0;i<4;++i){
+            if(mainIds[i]==u.uid)main|=1u<<i;
+            if(benchIds[i]==u.uid)bench|=1u<<i;
+        }
+        u.party=main?1:bench?2:3;
+        const unsigned offset=shift(u.party);
+        if(offset<32 && !(main && bench))f.positions|=(main|bench)<<offset;
+    }
 };
 
 #ifdef DQM4_ISOLATED_TEST
@@ -69,17 +94,23 @@ inline bool identified(const SaveIdentity& save) {
 }
 
 inline bool valid(const Frame& f, const Snapshot& s, uint64_t now) {
-    if(!s.inField || !s.session || !s.sequence || f.tag != magic || f.bytes != sizeof(Frame)
+    if(!s.session || !s.sequence || f.tag != magic || f.bytes != sizeof(Frame)
        || f.count > maxUnits || f.skillCount > maxSkills || f.origin != uint32_t(s.origin)
        || f.session != s.session || now < f.time || now - f.time >= 5000) return false;
     if(!identified(f.save)) return false;
     for(uint32_t i = 0; i < f.skillCount; ++i)
         if(!terminated(f.skillNames[i], sizeof(f.skillNames[i]))) return false;
     std::set<uint32_t> uids;
+    PartyPositions positions;
+    unsigned occupied[2]{};
     for(uint32_t i = 0; i < f.count; ++i) {
         const auto& u = f.units[i];
         if(!u.uid || !uids.insert(u.uid).second || !u.rawSpecies || u.rawSpecies >= 10000) return false;
         if(u.party < 1 || u.party > 3 || u.size > 2) return false;
+        if(auto mask=positions.read(f,u.party)){
+            if(occupied[u.party-1]&mask)return false;
+            occupied[u.party-1]|=mask;
+        }
         if(u.level < -1 || u.level == 0 || u.level > 100 || u.plus < -1 || u.plus > 100) return false;
         if(!terminated(u.nickname, sizeof(u.nickname))) return false;
         for(int k = 0; k < 3; ++k) {
@@ -132,7 +163,7 @@ class Reader {
     uint64_t retry = 0;
 public:
     bool read(const Snapshot& s, Frame& f) {
-        if(!s.inField || GetTickCount64() < retry) return false;
+        if(GetTickCount64() < retry) return false;
         wire::Handle lock(OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, gate));
         if(!lock.h) { retry = GetTickCount64() + 1000; return false; }
         wire::Guard hold(lock.h, 0);

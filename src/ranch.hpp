@@ -10,6 +10,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace hud {
@@ -33,6 +34,15 @@ struct Individual {
     bool synced = false; // true = read from live game (or last live cache), false = manual entry
     std::wstring nickname;
     std::vector<LearnedSkill> skills; // up to 3 confirmed skill trees
+    unsigned slotMask=0; // relative to the main / bench row, 0 = no position in this snapshot
+    enum class Guard { standard, allow, lock };
+    Guard guard=Guard::standard;
+    // Derived from this save's pinned lineup, never written to ranch snapshots.
+    // A zero destination protects the member even from succession routes.
+    std::optional<Species> lineup;
+    bool locked()const{return lineup.has_value() || reserved || guard==Guard::lock;}
+    bool needsConsent()const{return !locked() && party==1 && guard==Guard::standard;}
+    bool protectedParent()const{return locked() || needsConsent();}
     bool operator==(const Individual&) const = default;
 
     bool hasSkill(const std::wstring& talent) const {
@@ -54,12 +64,82 @@ struct Individual {
         return true;
     }
     static const wchar_t* partyLabel(int p) {
-        static constexpr const wchar_t* labels[]={L"未填",L"主力",L"替补",L"牧场"};
+        static constexpr const wchar_t* labels[]={L"未填",L"出战",L"替补",L"牧场"};
         return unsigned(p)<4?labels[p]:labels[0];
     }
     static const wchar_t* sizeLabel(int s) {
         static constexpr const wchar_t* labels[]={L"未填",L"S",L"L"};
         return unsigned(s)<3?labels[s]:labels[0];
+    }
+};
+
+// Slot preferences are local to a save. An old snapshot only identifies the
+// members, not their order. Its overrides never substitute for a known slot.
+struct PartyPolicy {
+    static constexpr unsigned defaults=15;
+    int slots=-1; // -1 preserves the original main-party confirmation prompt
+    // TEAM1 treated every slot as explicit after the first edit. New files
+    // keep the default advancement rule for untouched front-row cells.
+    unsigned standard=0;
+    unsigned automatic()const{return slots<0?defaults:standard;}
+    void toggle(int cell){
+        if(unsigned(cell)>=8)return;
+        const auto bit=1u<<cell;
+        standard=automatic()&~bit;
+        slots=int(mask()^bit);
+    }
+    using Member=std::tuple<uint32_t,Species,int>;
+    std::map<Member,bool> unplaced;
+    bool operator==(const PartyPolicy&)const=default;
+    unsigned mask()const{return slots<0?defaults:unsigned(slots);}
+    static Member key(const Individual& u){return {u.uid,u.species,u.party};}
+    Individual::Guard rule(const Individual& u)const{
+        using G=Individual::Guard;
+        if(u.party!=1 && u.party!=2)return G::standard;
+        const unsigned row=(mask()>>(4*(u.party-1)))&15u;
+        if(!u.slotMask){
+            auto it=unplaced.find(key(u));
+            if(it!=unplaced.end())return it->second?G::lock:G::allow;
+            // No row ordering was recorded. A slot edit must not also edit a
+            // member in the legacy list. Keep the normal main-team prompt.
+            return G::standard;
+        }
+        const auto autoRow=u.party==1?automatic():0u;
+        if(row&u.slotMask&~autoRow)return G::lock;
+        return (autoRow&u.slotMask)?G::standard:G::allow;
+    }
+    bool load(const std::filesystem::path& file){
+        *this={};
+        std::error_code ec;
+        if(!std::filesystem::exists(file,ec) && !ec)return true;
+        slots=255; // fail closed on malformed or unreadable preferences
+        std::ifstream in(file);
+        PartyPolicy parsed;
+        std::string tag;
+        unsigned count=0;
+        if(!(in>>tag>>parsed.slots>>count) || (tag!="TEAM1" && tag!="TEAM2") ||
+           parsed.slots< -1 || parsed.slots>255 || count>8)return false;
+        if(tag=="TEAM2" && (!(in>>parsed.standard) || parsed.standard>defaults ||
+           (parsed.standard&~parsed.mask())))return false;
+        for(unsigned i=0;i<count;++i){
+            uint32_t uid;Species id;int row;bool lock;
+            if(!(in>>uid>>id>>row>>lock) || !uid || !id || (row!=1 && row!=2) ||
+               !parsed.unplaced.emplace(Member{uid,id,row},lock).second)return false;
+        }
+        if(!(in>>std::ws).eof() || in.bad())return false;
+        *this=std::move(parsed);return true;
+    }
+    bool save(const std::filesystem::path& file)const{
+        if(file.empty() || slots< -1 || slots>255 || unplaced.size()>8)return false;
+        auto tmp=file;tmp+=L".tmp";
+        std::ofstream out(tmp,std::ios::trunc);
+        out<<"TEAM2 "<<slots<<' '<<unplaced.size()<<' '<<standard<<'\n';
+        for(const auto& [who,lock]:unplaced){
+            auto [uid,id,row]=who;
+            out<<uid<<' '<<id<<' '<<row<<' '<<lock<<'\n';
+        }
+        out.close();
+        return out && MoveFileExW(tmp.c_str(),file.c_str(),MOVEFILE_REPLACE_EXISTING);
     }
 };
 
@@ -75,9 +155,50 @@ struct RanchProfile {
     std::map<Species,int> reserves;
     std::map<uint32_t,Species> reservedUnitKeys; // persisted per-UID reserve for live-synced units
     std::vector<Individual> units;
+    std::map<std::pair<uint32_t,Species>,Species> lineupKeys;
+    void applyLineup(Individual& u)const{
+        auto it=lineupKeys.find({u.uid,u.species});
+        if(u.synced && it!=lineupKeys.end())u.lineup=it->second;
+        else u.lineup.reset();
+    }
+    PartyPolicy partyPolicy;
+    bool partyPolicyError=false;
     uint32_t nextUid = 1;
+    // Live plans use only the observed roster. Preserve offline notes when a
+    // reserve is saved during play, without counting them as live inventory.
+    std::vector<Individual> offlineNotes;
+    uint32_t allocateUid(){
+        while(!nextUid || findUnit(nextUid) || reservedUnitKeys.contains(nextUid))++nextUid;
+        return nextUid++;
+    }
+    void mergeSnapshot(std::vector<Individual> observed){
+        auto old=std::move(units);
+        units=std::move(observed);
+        // Old profiles may already contain a manual ID used by the game.
+        // Keep every non-conflicting ID stable before reassigning collisions.
+        std::vector<Individual> collisions;
+        for(auto& u:old)if(!u.synced){
+            if(findUnit(u.uid) || reservedUnitKeys.contains(u.uid))collisions.push_back(std::move(u));
+            else units.push_back(std::move(u));
+        }
+        for(auto& u:collisions){
+            u.uid=allocateUid();
+            units.push_back(std::move(u));
+        }
+        applyReservedUnitKeys();
+    }
 
     bool hasProfile() const { return autoSaveHash != 0 || activeSlot > 0; }
+    std::filesystem::path partyPath(const std::filesystem::path& dir)const{
+        if(!hasProfile() || waitingForSave || dir.empty())return {};
+        return dir/(L"team-"+(autoSaveHash?hexHash(autoSaveHash):L"slot"+std::to_wstring(activeSlot))+L".txt");
+    }
+    Individual::Guard partyGuard(const Individual& u)const{
+        return partyPolicyError && (u.party==1 || u.party==2)?Individual::Guard::lock:partyPolicy.rule(u);
+    }
+    void applyPartyPolicy(){
+        for(auto& u:units){u.guard=partyGuard(u);applyLineup(u);}
+    }
 
     static std::wstring hexHash(uint64_t h) {
         wchar_t buf[20]{};
@@ -207,7 +328,7 @@ struct RanchProfile {
     uint32_t addUnit(Species species) {
         if(!hasProfile() || liveRanch || !species)return 0;
         Individual u{};
-        u.uid=nextUid++;
+        u.uid=allocateUid();
         u.species=species;
         units.push_back(std::move(u));
         return units.back().uid;
@@ -228,6 +349,7 @@ struct RanchProfile {
         }
     }
     void applyReservedUnitKeys() {
+        applyPartyPolicy();
         for(auto& u : units) {
             if(!u.synced) continue;
             auto it = reservedUnitKeys.find(u.uid);
@@ -252,7 +374,7 @@ struct RanchProfile {
         for(const auto& u:units){
             if(!u.hasSkill(talent))continue;
             if(snap && snap->lookup(u.species).owned.value_or(1)<=0)continue;
-            if(u.reserved){
+            if(u.locked()){
                 ++out.reservedCount;
                 continue;
             }
@@ -289,10 +411,11 @@ struct RanchProfile {
         autoSaveHash = autoHash;
         liveRanch = false;
         waitingForSave = false;
+        partyPolicy={};partyPolicyError=hasProfile() && !partyPolicy.load(partyPath(dir));
         reserves.clear();
         reservedUnitKeys.clear();
         units.clear();
-        nextUid = 1;
+        nextUid = 1;offlineNotes.clear();
         auto path = profilePath(dir, activeSlot, autoSaveHash);
         std::error_code ec;
         if(!std::filesystem::exists(path,ec))return !ec;
@@ -362,6 +485,7 @@ struct RanchProfile {
         reserves=std::move(parsedReserves);
         reservedUnitKeys=std::move(parsedUnitReserves);
         units=std::move(parsedUnits);
+        applyPartyPolicy();
         nextUid=maxUid+1;
         return true;
     }
@@ -383,7 +507,7 @@ struct RanchProfile {
             out<<"DQM4-profile-data-v1\n";
             for(auto [id,n]:reserves)out<<"RESERVE "<<id<<' '<<n<<'\n';
             for(auto [uid,sp]:reservedUnitKeys)out<<"RESERVE_UNIT "<<uid<<' '<<sp<<'\n';
-            for(const auto& u:units){
+            for(const auto& u:(liveRanch?offlineNotes:units)){
                 if(u.synced)continue; // live units come from game/snapshot, only persist manual units here
                 out<<"UNIT "<<u.uid<<' '<<u.species<<' '<<u.party<<' '<<u.size<<' '
                    <<u.level<<' '<<u.plus<<' '<<(u.reserved?1:0)<<' '<<u.skills.size();
@@ -434,20 +558,25 @@ struct RanchProfile {
         if(!hasProfile()) return changed;
 
         std::vector<Individual> liveUnits;
+        ranch::PartyPositions positions;
         liveUnits.reserve(frame.count);
         for(uint32_t i = 0; i < frame.count; ++i) {
             const auto& src = frame.units[i];
+            const auto mask=positions.read(frame,src.party); // advance even for unknown species
             auto ait = aliases.find(Species(src.rawSpecies));
             if(ait == aliases.end() || !validSpecies(ait->second)) continue;
             Individual u{};
             u.uid = src.uid;
             u.species = ait->second;
             u.party = src.party;
+            u.slotMask=mask;
+            u.guard=partyGuard(u);
             u.size = src.size;
             u.level = src.level;
             u.plus = src.plus;
             u.unspentSp = src.unspentSp;
             u.synced = true;
+            applyLineup(u);
             u.nickname = field::Pins::fromUtf8(src.nickname);
             auto rit = reservedUnitKeys.find(u.uid);
             u.reserved = (rit != reservedUnitKeys.end() && rit->second == u.species);
@@ -462,6 +591,7 @@ struct RanchProfile {
         // Only replace units when aliases have resolved monsters (or ranch is truly empty)
         if(frame.count == 0 || !liveUnits.empty()) {
             if(!liveRanch || units != liveUnits) {
+                if(!liveRanch)for(const auto& u:units)if(!u.synced)offlineNotes.push_back(u);
                 units = std::move(liveUnits);
                 liveRanch = true;
                 changed = true;

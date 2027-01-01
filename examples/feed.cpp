@@ -37,7 +37,7 @@ int main(int argc,char** argv){
             // Stop the heartbeat on the last scene, so clients have to expire it.
             if(stage!=4){
                 using namespace treasure;
-                Object entries[]={{1,Kind::pot,Reward::medal,stage==2?State::collected:State::available,.72f,.8f,12},
+                Object entries[]={{1,test?Kind::pickup:Kind::pot,Reward::medal,stage==2?State::collected:State::available,.72f,.8f,12},
                                   {2,Kind::chest,Reward::unknown,State::available,.34f,.7f}};
                 auto scene=source.read();
                 if(stage==0 || stage==2)objects.send(*scene.data,1,entries);

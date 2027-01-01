@@ -25,14 +25,18 @@ static bool SafeReadLocalizedString(void**,void**,int id,int,int,std::wstring& n
     name=L"史莱姆";return true;
 }
 #include "scene.hpp"
+#include "curve.hpp"
 #include "field.inc"
+#include "ring.hpp"
 int wmain(int argc,wchar_t** argv){
     using namespace dqm4::internal;
+    testCurveTravel();
     fixture::testLoot();
     if(argc==2) {
         if(!companion::matchesBuild(argv[1]))return 2;
         std::cout<<"Steam executable version and manifest OK\n";
     }
+    testRing(argc==2?argv[1]:nullptr);
     assert(!companion::matchesBuild(L"other.exe")); assert(!companion::start());
     RetailBridge bridge; LocalReader client;
     companion::host=&bridge;

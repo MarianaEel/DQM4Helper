@@ -88,8 +88,12 @@ Batch project(uint64_t scope,const flat::OverlayCamera& cam,float width,float he
         };
         auto p=match(fixed);
         if(!p)p=match(random);
-        if(p && p->slots && (p->kind==Kind::pot)==(kind==Kind::pot)){
-            kind=p->kind;
+        // Contact pickups and other examine actors include ordinary resources
+        // and story objects. Only track them with a matching medal placement.
+        const bool extra=kind==Kind::pickup || kind==Kind::searchable;
+        if(extra && (!p || std::find(p->outcomes.begin(),p->outcomes.end(),Reward::medal)==p->outcomes.end()))continue;
+        if(p && p->slots && (extra || (p->kind==Kind::pot)==(kind==Kind::pot))){
+            if(!extra)kind=p->kind;
             auto check=query(key,p->random);
             if(check.taken)continue;
             reward=decide(*p,check);

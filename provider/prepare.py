@@ -36,7 +36,7 @@ s=s.replace('*outOwnedCount = 0;', '*outOwnedCount = -1;')
 s=s.replace('if (SafeQueryMonsterLibrary(kindId, &s, &r, &owned)) {',
             'libEntry = {}; libEntry.ownedCount=-1;\n            if ((libEntry.libraryOK=SafeQueryMonsterLibrary(kindId, &s, &r, &owned))) {')
 s=s.replace('static void UpdateOverlayFieldAllowedOnGameThread() {',
-            '#include "field.inc"\n#include "flat.inc"\nstatic void UpdateOverlayFieldAllowedOnGameThread() {')
+            '#include "field.inc"\n#include "flat.inc"\n#include "ring_cooldown.hpp"\nstatic void UpdateOverlayFieldAllowedOnGameThread() {')
 s += '''    try {
         // Suppress duplicate camera passes only. GetTickCount64 has coarse resolution.
         const auto time=std::chrono::duration_cast<std::chrono::microseconds>(
@@ -44,9 +44,11 @@ s += '''    try {
         if (uint64_t(time)-companion::lastFrame<1500) return;
 '''
 s+=take(2701,2707)
+s=insert_once(s,'    UpdateOverlayFieldAllowedOnGameThread();',
+    '    UpdateOverlayFieldAllowedOnGameThread();\n    companion::ring::sync(companion::fieldActive);')
 s+='            companion::lastFrame=time;\n'
 s+='            companion::scene::scan.camera=static_cast<const unsigned char*>(camComp);\n'
-s+='            companion::flatworld::sync();\n'
+s+='            companion::flatworld::sync(cam);\n'
 s+=take(2708,2710)
 s+='    } catch (...) { companion::fieldActive=false; }\n}\n'
 s+=take(2777,2803)

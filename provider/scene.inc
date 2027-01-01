@@ -2,6 +2,7 @@
 #include <tuple>
 #include "placements.hpp"
 #include "field_query.hpp"
+#include "runtime_placements.hpp"
 
 namespace companion::scene {
 struct Ref {
@@ -20,7 +21,7 @@ struct Ref {
 struct Actor : Ref {
     Kind kind{};
 };
-enum class Type {ignore,table,pot,chest,root,flower};
+enum class Type {ignore,table,pot,chest,root,flower,pickup,searchable};
 // Streaming can leave a pre-watering copy beside the finished one. A positive
 // after-only observation wins at this location until this field session ends.
 // Invisible, unloaded and transitional meshes never mark anything completed.
@@ -46,7 +47,8 @@ struct Scan {
     PlantMarkers plants;
     uint32_t pot=0,chest=0,root=0,flower=0,table=0,fixed=0,random=0,world=0,level=0;
     Layout layout;
-    int access=0,state=0,owner=0;
+    uint32_t contact=0,examine=0;
+    int access=0,state=0,contactState=0,owner=0;
     int mesh01=0,mesh02=0;
     BoolColumn hiddenCol,eventOnlyCol,visibleCol,hiddenInGameCol;
     std::unordered_map<Ptr,Type> classes;
@@ -56,11 +58,14 @@ struct Scan {
     std::vector<Actor> actors;
     Ref sheets[2]{};
     Sheet catalog[2]{};
+    RuntimeSheet runtime[2]{};
+    Ptr (*runtimeTable)(bool)=RuntimeSheet::table;
     Ptr camera=nullptr,currentWorld=nullptr;
     uint64_t scope=0;
     bool scanned=false;
     void begin(){
         pot=name(L"FieldPotObject");chest=name(L"FieldTresureBoxObject");
+        contact=name(L"FieldContactGetObject");examine=name(L"FieldExamineBase");
         root=name(L"FieldCampRoot");flower=name(L"FieldFlower");
         table=name(L"DataTable");fixed=name(L"DT_FieldFixedItemPlacement");random=name(L"DT_FieldRandomItemPlacement");
         world=name(L"World");level=name(L"Level");
@@ -78,6 +83,8 @@ struct Scan {
             else if(baseType(cls,chest))it->second=Type::chest;
             else if(baseType(cls,root))it->second=Type::root;
             else if(baseType(cls,flower))it->second=Type::flower;
+            else if(baseType(cls,contact))it->second=Type::pickup;
+            else if(baseType(cls,examine))it->second=Type::searchable;
         }
         return last=it->second;
     }
@@ -92,7 +99,8 @@ struct Scan {
             auto id=read<uint32_t>(p,0x18);
             if(id && (id==fixed || id==random))sheets[id==random?1:0]=ref;
         }else if(actors.size()<4096){
-            Kind k=t==Type::pot?Kind::pot:t==Type::chest?Kind::chest:t==Type::root?Kind::root:Kind::flower;
+            Kind k=t==Type::pot?Kind::pot:t==Type::chest?Kind::chest:t==Type::root?Kind::root:
+                   t==Type::flower?Kind::flower:t==Type::pickup?Kind::pickup:Kind::searchable;
             actors.push_back({ref,k});
         }
     }
@@ -108,17 +116,25 @@ struct Scan {
             }
         }
         if(!layout.next)return;
-        if(!access){
+        if(!access || !state || !contactState){
             for(auto& a:actors){
-                if(a.kind!=Kind::pot && a.kind!=Kind::chest)continue;
+                if(a.kind==Kind::root || a.kind==Kind::flower)continue;
+                bool pickup=a.kind==Kind::pickup;
+                if(pickup?contactState:state)continue;
                 if(!a.live())continue;
                 auto component=layout.field(baseType(a.cls,name(L"FieldAccessObject")),name(L"_access_actor_component"));
-                auto guide=layout.field(baseType(a.cls,name(L"FieldExamineBase")),name(L"_guide_type"));
-                if(component.size==8 && component.offset>=0x1e0 && guide.offset>=component.offset+8){
-                    access=component.offset;
-                    state=guide.offset-4;
+                if(component.size!=8 || component.offset<0x1e0 || (access && component.offset!=access))continue;
+                access=component.offset;
+                if(pickup){
+                    auto type=baseType(a.cls,contact);
+                    auto shadow=layout.field(type,name(L"_shadow_effect_niagara_component"));
+                    if(shadow.size==8 && shadow.offset>=access+8 && shadow.offset+12<=read<int>(type,0x58))
+                        contactState=shadow.offset+8;
+                }else{
+                    auto guide=layout.field(baseType(a.cls,examine),name(L"_guide_type"));
+                    if(guide.offset>=access+12)state=guide.offset-4;
                 }
-                break;
+                if(state && contactState)break;
             }
         }
         if(!mesh01 || !visibleCol.valid()){
@@ -150,6 +166,7 @@ struct Scan {
             auto data=sheets[i].live();
             if(data)catalog[i].bind(data,baseType(sheets[i].cls,table),layout,i!=0);
             else catalog[i]={};
+            if(catalog[i].ready().empty())runtime[i].bind(runtimeTable(i!=0));
         }
     }
     Ptr worldOf(Ptr p){
@@ -172,11 +189,17 @@ struct Scan {
         if(!w)return {};
         plants.beginFrame(w!=currentWorld);
         if(w!=currentWorld){currentWorld=w;++scope;}
-        info={1,uint32_t(actors.size()),0,0,0,uint32_t(layout.next!=0 && (access!=0 || mesh01!=0))};
+        info={1,uint32_t(actors.size()),0,0,0,uint32_t(layout.next!=0 && (state || contactState || mesh01))};
         if(!layout.next)return {scope,{}};
-        for(int i=0;i<2;++i)catalog[i].step(sheets[i].live());
-        info.fixed=uint32_t(catalog[0].ready().size());
-        info.random=uint32_t(catalog[1].ready().size());
+        auto rewards=[&](int i)->const Plans&{
+            catalog[i].step(sheets[i].live());
+            auto& raw=catalog[i].ready();
+            return raw.empty()?runtime[i].step(runtimeTable(i!=0),i!=0):raw;
+        };
+        auto& fixedPlans=rewards(0);
+        auto& randomPlans=rewards(1);
+        info.fixed=uint32_t(fixedPlans.size());
+        info.random=uint32_t(randomPlans.size());
         std::vector<Sample> samples;
         for(auto& ref:actors){
             auto obj=ref.live();
@@ -197,8 +220,9 @@ struct Scan {
                 plants.observe({uint32_t(ref.index)+1,ref.kind,0,true,x,y,z,{}},first,second);
                 continue;
             }
-            if(!access)continue;
-            auto status=read<int>(obj,state,-1);
+            int offset=ref.kind==Kind::pickup?contactState:state;
+            if(!access || !offset)continue;
+            auto status=read<int>(obj,offset,-1);
             if(status<0 || status>10)continue;
             auto eligible=read<unsigned char>(obj,access-16)==1;
             double x=0,y=0,z=0;
@@ -214,7 +238,7 @@ struct Scan {
         }
         plants.append(samples);
         info.usable=uint32_t(std::count_if(samples.begin(),samples.end(),[](const auto& s){return s.eligible && s.state==0;}));
-        return project(scope,cam,width,height,samples,catalog[0].ready(),catalog[1].ready(),lookup);
+        return project(scope,cam,width,height,samples,fixedPlans,randomPlans,lookup);
     }
 };
 static Scan scan;

@@ -80,7 +80,60 @@ struct Field {
         scan.finish();scan.camera=camera.data;
     }
 };
+inline void testRuntimeLoot(){
+    Field f;
+    Blob table,area,row,contact,closet;
+    table.put(0x18,area.data);table.put(0x20,1);table.put(0x24,1);
+    area.put(0,16);area.put(8,row.data);area.put(0x10,1);area.put(0x14,1);
+    row.text(0,L"1");row.put(0x18,16);row.text(0x20,L"1");
+    row.put(0x50,5);row.text(0x58,L"道具");row.text(0x68,L"ちいさなメダル");
+    contact.init(L"FieldContactGetObject",f.access.data);
+    f.column(contact,L"_shadow_effect_niagara_component",0x358,8);
+    closet.init(L"FieldClosetObject",f.examine.data);
+    f.jar.put(0x10,contact.data);f.jar.text(0x260,L"拠点_ちいさなメダル交換所!1");
+    slots[1]={f.jar.data,1};
+    static Ptr compiled=nullptr;
+    compiled=table.data;
+    Scan local;
+    local.runtimeTable=[](bool dynamic)->Ptr{return dynamic?nullptr:compiled;};
+    OverlayCamera cam{};cam.valid=true;
+    auto discover=[&](Blob& cls){
+        f.jar.put(0x10,cls.data);
+        local.begin();local.observe(f.jar.data,cls.data,1,1);local.finish();local.camera=f.camera.data;
+    };
+    auto visible=[&](){return local.capture(cam,1920,1080).items;};
+    discover(contact);
+    auto items=visible();
+    assert(local.info.fixed==1 && items.size()==1 && items[0].kind==Kind::pickup && items[0].reward==Reward::medal);
+    f.jar.put(0x360,1);assert(visible().empty());
+    f.jar.put(0x360,0);assert(visible().size()==1);
+    f.jar.put(0x270,0);assert(visible().empty());f.jar.put(0x270,1);
+    f.jar.text(0x260,L"洞くつ!1");assert(visible().empty());
+    f.jar.text(0x260,L"拠点_ちいさなメダル交換所!1");
+    discover(closet);items=visible();
+    assert(items.size()==1 && items[0].kind==Kind::searchable && items[0].reward==Reward::medal);
+    f.jar.put(0x2a0,10);assert(visible().empty());f.jar.put(0x2a0,0);
+    compiled=nullptr;assert(visible().empty() && !local.info.fixed);
+    row.put(0x50,1);row.put(0x78,1);
+    compiled=table.data;discover(f.pot);items=visible();
+    assert(items.size()==1 && items[0].kind==Kind::pot && items[0].reward==Reward::medal);
+    compiled=nullptr;
+    // Positive-weight random slots keep their compact ordinals even if the
+    // first is an untyped mimic. An unavailable roll never confirms gold.
+    row.put(0x50,2);row.text(0x58,L"");row.text(0x68,L"擬態");row.text(0x78,L"ちいさなメダル");
+    row.put(0xd0,1);row.text(0xd8,L"茶宝箱");row.text(0xe8,L"道具");row.text(0xf8,L"小さなメダル");
+    RuntimeSheet random;random.bind(table.data);
+    auto& plans=random.step(table.data,true);
+    assert(plans.size()==1);
+    auto& p=plans.begin()->second;
+    assert(p.kind==Kind::crate && p.slots==2 && decide(p,{})==Reward::unknown);
+    assert(decide(p,{false,0})==Reward::other && decide(p,{false,1})==Reward::medal);
+    assert(decide(p,{true,1})==Reward::unknown);
+    area.put(0x3c,1);random.bind(table.data);assert(random.step(table.data,true).empty());
+    std::cout<<"Runtime placement fallback: pickup, investigate, pot, map, unload, random roll OK\n";
+}
 inline void testLoot(){
+    testRuntimeLoot();
     for(auto kind:{Kind::root,Kind::flower}){
         PlantMarkers plants;
         Sample unwatered{11,kind,0,true,1000,200,10,{}};
